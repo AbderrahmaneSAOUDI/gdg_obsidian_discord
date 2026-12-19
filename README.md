@@ -10,7 +10,7 @@ Manage GDG Ghardaia department workspaces, channels and access through persisten
 - Persistent **Say Hi** button panel (`src/bot/views/hi_view.py`) that replies ephemerally to members.
 - Staff-only `/hi` command to post the panel in a guild channel (`src/bot/__main__.py`).
 - Staff permission helper supporting `Administrator`, `Manage Server`, and optional `STAFF_ROLE_IDS` (`src/bot/checks.py`).
-- Environment configuration via `.env` (`src/bot/config.py`, `.env.example`).
+- Environment configuration via `.env.local` (`src/bot/config.py`, `.env.example`).
 - Workspace rules (`AGENTS.md`) and agent skills (`.agents/skills/`) for building button UIs, enforcing staff security, and verifying changes.
 
 ## Setup
@@ -21,10 +21,10 @@ Manage GDG Ghardaia department workspaces, channels and access through persisten
    uv sync
    ```
 
-2. Copy `.env.example` to `.env` and fill in your bot token:
+2. Keep the shared `.env` blank. Copy the example to `.env.local` and fill in your bot token there. Process environment variables take priority over `.env.local`, followed by `.env`.
 
    ```bash
-   cp -n .env.example .env
+   cp -n .env.example .env.local
    ```
 
    - `DISCORD_TOKEN` (required): Bot token from the Discord Developer Portal.

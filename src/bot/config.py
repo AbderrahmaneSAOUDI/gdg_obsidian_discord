@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
 DEPARTMENTS = {
     "Relations": "Partnerships, sponsors and community outreach",
@@ -62,11 +62,12 @@ def _parse_id_set(name: str, raw: str | None) -> frozenset[int]:
 def load_settings(*, load_env_file: bool = True) -> Settings:
     """Load and validate bot settings from environment variables."""
     if load_env_file:
+        load_dotenv(find_dotenv(".env.local"))
         load_dotenv()
 
     token = os.getenv("DISCORD_TOKEN", "").strip()
     if not token:
-        raise ValueError("DISCORD_TOKEN is required. Copy .env.example to .env and set it.")
+        raise ValueError("Set DISCORD_TOKEN in .env.local or the process environment.")
 
     guild_id = _parse_optional_int("GUILD_ID", os.getenv("GUILD_ID"))
     staff_role_ids = _parse_id_set("STAFF_ROLE_IDS", os.getenv("STAFF_ROLE_IDS"))
