@@ -1,123 +1,73 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
-from typing import Literal
+from pathlib import Path
 
 import discord
-from discord import app_commands
-from discord.ext import commands
+from filelock import FileLock, Timeout
 
-from bot.checks import require_staff
 from bot.config import Settings, load_settings
+from bot.policy.commands import Management
+from bot.policy.live import Live, prevent_duplicate_creation
+from bot.policy.membership import change
+from bot.policy.model import GUILD
 from bot.views import ControlPanel, Directory, HiView
 
 LOGGER = logging.getLogger("gdg_bot")
-HI_PANEL_TEXT = "Hi! Click the button below to say hi! 👋"
 
 
-class GdgBot(commands.Bot):
-    """Minimal button-driven Discord bot for GDG Ghardaia."""
+class GdgBot(discord.Client):
+    """Button panels and opt-in guild commands. Startup performs no server writes."""
 
     def __init__(self, settings: Settings) -> None:
         intents = discord.Intents.default()
-        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
+        intents.members = settings.enable_member_export or settings.enable_policy
+        super().__init__(
+            intents=intents, chunk_guilds_at_startup=False, http_trace=prevent_duplicate_creation()
+        )
         self.settings = settings
-        self._welcome_sent = False
+        if settings.enable_policy:
+            self.tree = discord.app_commands.CommandTree(self)
+            self.tree.add_command(Management(settings), guild=discord.Object(int(GUILD)))
 
     async def setup_hook(self) -> None:
         self.add_view(HiView())
         self.add_view(ControlPanel(self.settings))
         self.add_view(Directory(self.settings))
-        if self.settings.guild_id is not None:
-            guild = discord.Object(id=self.settings.guild_id)
-            self.tree.copy_global_to(guild=guild)
-            synced = await self.tree.sync(guild=guild)
-            LOGGER.info("Synced %d command(s) to guild %s", len(synced), self.settings.guild_id)
-        else:
-            synced = await self.tree.sync()
-            LOGGER.info("Synced %d global command(s)", len(synced))
-
-    async def _send_welcome_hi(self, channel_id: int) -> None:
-        channel = self.get_channel(channel_id)
-        if channel is None:
-            try:
-                channel = await self.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                LOGGER.exception("Failed to fetch WELCOME_CHANNEL_ID=%s", channel_id)
-                return
-
-        if not isinstance(channel, discord.abc.Messageable):
-            LOGGER.warning("WELCOME_CHANNEL_ID=%s is not a messageable channel", channel_id)
-            return
-
-        try:
-            await channel.send(HI_PANEL_TEXT, view=HiView())
-        except (discord.Forbidden, discord.HTTPException):
-            LOGGER.exception("Failed to send hi message to WELCOME_CHANNEL_ID=%s", channel_id)
-            return
-
-        LOGGER.info("Posted Hi button panel to WELCOME_CHANNEL_ID=%s", channel_id)
 
     async def on_ready(self) -> None:
-        user_id = self.user.id if self.user is not None else "unknown"
-        LOGGER.info("Logged in as %s (id=%s)", self.user, user_id)
+        LOGGER.info("Gateway ready. No server changes on connect.")
 
-        if self.settings.welcome_channel_id is not None and not self._welcome_sent:
-            self._welcome_sent = True
-            await self._send_welcome_hi(self.settings.welcome_channel_id)
+    async def on_member_join(self, member: discord.Member) -> None:
+        if (
+            not self.settings.enable_new_role
+            or not self.settings.enable_policy
+            or member.bot
+            or str(member.guild.id) != GUILD
+        ):
+            return
+        try:
+            await change(Live(self, member.guild), str(self.user.id), str(member.id), "join")
+        except Exception:
+            LOGGER.exception("NEW assignment failed. IR-HR review needed.")
+
+
+async def register(bot: GdgBot) -> None:
+    """Explicit installation only. Upsert our guild group, preserving other commands."""
+    if not bot.settings.enable_policy:
+        raise ValueError("Enable access policy before registering commands.")
+    async with bot:
+        await bot.login(bot.settings.token)
+        command = bot.tree.get_command("gdg", guild=discord.Object(int(GUILD)))
+        await bot.http.upsert_guild_command(
+            bot.application_id, int(GUILD), command.to_dict(bot.tree)
+        )
 
 
 def build_bot(settings: Settings) -> GdgBot:
-    """Create the bot instance and register its starter commands."""
-    bot = GdgBot(settings)
-
-    @bot.tree.command(name="hi", description="Post the GDG Ghardaia Hi button panel.")
-    @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
-    async def hi_command(interaction: discord.Interaction) -> None:
-        if not await require_staff(interaction, bot.settings.staff_role_ids):
-            return
-        await interaction.response.send_message(
-            HI_PANEL_TEXT,
-            view=HiView(),
-        )
-
-    @bot.tree.command(name="panel", description="Post the staff controls or member directory.")
-    @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
-    async def panel(
-        interaction: discord.Interaction, kind: Literal["staff", "directory"] = "staff"
-    ) -> None:
-        if not await require_staff(interaction, bot.settings.staff_role_ids):
-            return
-        if bot.settings.guild_id and interaction.guild_id != bot.settings.guild_id:
-            await interaction.response.send_message("Wrong server.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        if kind == "staff":
-            await interaction.channel.send(
-                "**GDG Ghardaia • Staff controls**", view=ControlPanel(bot.settings)
-            )
-        else:
-            await interaction.channel.send(
-                "**GDG Ghardaia • Departments**", view=Directory(bot.settings)
-            )
-        await interaction.followup.send("Panel posted.", ephemeral=True)
-
-    @bot.tree.error
-    async def on_app_command_error(
-        interaction: discord.Interaction,
-        error: app_commands.AppCommandError,
-    ) -> None:
-        LOGGER.exception("App command error: %s", error)
-        message = "Something went wrong while running this action."
-        if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
-        else:
-            await interaction.response.send_message(message, ephemeral=True)
-
-    return bot
+    return GdgBot(settings)
 
 
 def main() -> None:
@@ -132,8 +82,19 @@ def main() -> None:
         LOGGER.error("Configuration error: %s", exc)
         sys.exit(1)
 
-    bot = build_bot(settings)
-    bot.run(settings.token, log_handler=None)
+    # The Discord gateway can deliver one click to multiple connected processes.
+    # Hold the OS lock for the whole session, including reconnects.
+    lock = FileLock(Path.home() / ".cache" / "gdg-ghardaia" / "bot.lock")
+    try:
+        with lock.acquire(timeout=0):
+            bot = build_bot(settings)
+            if sys.argv[1:] == ["register-gdg"]:
+                asyncio.run(register(bot))
+            else:
+                bot.run(settings.token, log_handler=None)
+    except Timeout:
+        LOGGER.error("GDG bot is already running. Stop the existing instance before restarting.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from enum import StrEnum
 
 import discord
 
+from bot.channels import UnknownChannel, fetch_channels
 from bot.config import Department, Settings
 
 LOGGER = logging.getLogger(__name__)
@@ -140,41 +141,9 @@ class Plan:
     snapshot: tuple
     announcements: Access | None
 
-    async def apply(self, guild: discord.Guild, actor: int) -> str:
-        reason = f"GDG {self.request.action} confirmed by {actor}"
-        done = []
-        parent = self.target
-        try:
-            if self.request.action == "permissions" and parent:
-                await parent.edit(overwrites=self.rules, reason=reason)
-                LOGGER.info("%s updated %s", reason, parent.id)
-                return f"Updated permissions for {parent.mention}."
-            for kind, name in self.create:
-                if kind == "category":
-                    parent = await guild.create_category(name, overwrites=self.rules, reason=reason)
-                    created = parent
-                else:
-                    create = (
-                        guild.create_voice_channel if kind == "voice" else guild.create_text_channel
-                    )
-                    rules = self.rules
-                    if self.request.action == "workspace" and name == "announcements":
-                        rules = self.announcements
-                    created = await create(name, category=parent, overwrites=rules, reason=reason)
-                done.append(created.mention)
-                LOGGER.info("%s created %s", reason, created.id)
-        except discord.HTTPException:
-            LOGGER.exception("%s failed", reason)
-            return (
-                "Stopped. Confirmed changes: "
-                + (", ".join(done) or "none")
-                + ". Check Discord and bot permissions, then preview again."
-            )
-        return "Created " + ", ".join(done)
-
 
 async def preview(guild: discord.Guild, settings: Settings, req: Request) -> Plan:
-    channels = await guild.fetch_channels()
+    channels = await fetch_channels(guild)
     target = next((c for c in channels if c.id == req.target), None)
     create = []
     notes = []
@@ -228,7 +197,7 @@ async def preview(guild: discord.Guild, settings: Settings, req: Request) -> Pla
             raise Problem("Workspace already exists. No changes needed.")
         notes.append("New announcements channel is read-only for the department.")
     if req.action == "permissions":
-        notes.append("Replace ALL existing overrides, including individual exceptions.")
+        notes.append("Hypothetical preset only. No rules will be replaced.")
         notes.append("Current: " + describe(target.overwrites))
         if target.category_id:
             notes.append("Channel may stop syncing with its category.")
@@ -236,6 +205,8 @@ async def preview(guild: discord.Guild, settings: Settings, req: Request) -> Pla
         notes.insert(0, f"Target: {discord.utils.escape_markdown(target.name)} ({target.id})")
         for c in children:
             synced = signature(c.overwrites) == signature(target.overwrites)
+            if req.action == "permissions" and synced and isinstance(c, UnknownChannel):
+                raise Problem("A synced channel has an unsupported type. Review it in Discord.")
             if req.action == "permissions" or not synced:
                 notes.append(
                     f"{c.mention} " + ("synced, affected" if synced else "unsynced, unchanged")
@@ -243,7 +214,7 @@ async def preview(guild: discord.Guild, settings: Settings, req: Request) -> Pla
     notes.extend(f"Create {kind}: {name}" for kind, name in create)
     label = "Category copy" if req.action in ("text", "voice") else req.preset.value
     notes.append(label + ": " + describe(rules))
-    notes.append("Administrators retain access. Confirm within 90 seconds.")
+    notes.append("Administrators retain access. Preview only.")
     summary = "\n".join(notes)
     if len(summary) > 1900:
         raise Problem("Too many overrides or channels to review safely here.")

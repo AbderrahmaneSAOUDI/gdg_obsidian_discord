@@ -8,7 +8,8 @@ import discord
 
 from bot.__main__ import build_bot
 from bot.config import Settings, load_settings
-from bot.views.control import Confirmation, ControlPanel, Directory, NameModal
+from bot.policy.model import GUILD
+from bot.views.control import ControlPanel, Directory, NameModal
 from bot.workspaces import Preset, Problem, Request, access, preview
 
 
@@ -48,6 +49,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
             self.settings = load_settings(load_env_file=False)
         self.roles = {n: make_role(n) for n in range(1, 6)}
         self.guild = MagicMock(spec=discord.Guild)
+        self.guild.id = int(GUILD)
         self.guild.default_role = self.roles[1]
         self.guild.get_role.side_effect = self.roles.get
         self.guild.me = MagicMock(spec=discord.Member)
@@ -83,11 +85,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_panels_and_gate(self) -> None:
         bot = build_bot(self.settings)
-        command = bot.tree.get_command("panel")
-        self.assertTrue(command.guild_only)
-        self.assertTrue(command.default_permissions.manage_guild)
-        with patch.object(bot.tree, "sync", AsyncMock(return_value=[])):
-            await bot.setup_hook()
+        await bot.setup_hook()
         ids = [b.custom_id for v in bot.persistent_views for b in v.children]
         for view in (ControlPanel(self.settings), Directory(self.settings)):
             self.assertTrue(view.is_persistent())
@@ -155,18 +153,15 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         ann = make_channel(discord.TextChannel, 12, "announcements", 11)
         ann.overwrites = plan.announcements
         self.guild.create_text_channel.side_effect = [ann, discord.Forbidden(MagicMock(), "denied")]
-        with self.assertLogs("bot.workspaces", level="ERROR"):
-            result = await plan.apply(self.guild, 99)
-        self.assertIn("<#12>", result)
+        self.assertFalse(hasattr(plan, "apply"))
         self.assertFalse(ann.overwrites[self.roles[2]].send_messages)
         self.guild.fetch_channels.return_value = [cat, ann]
         retry = await preview(self.guild, self.settings, self.workspace)
         self.assertEqual(len(retry.create), 4)
         self.assertIn("unsynced", retry.summary)
         self.guild.create_text_channel.side_effect = None
-        await retry.apply(self.guild, 99)
-        self.guild.create_category.assert_awaited_once()
-        self.guild.create_voice_channel.assert_awaited_once()
+        self.guild.create_category.assert_not_awaited()
+        self.guild.create_voice_channel.assert_not_awaited()
         cat.overwrites = {}
         with self.assertRaises(Problem):
             await preview(self.guild, self.settings, self.workspace)
@@ -180,34 +175,12 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
                 await preview(self.guild, self.settings, req)
         plan = await preview(self.guild, self.settings, Request("permissions", target=11))
         self.assertIn("synced, affected", plan.summary)
-        await plan.apply(self.guild, 99)
-        cat.edit.assert_awaited_once()
+        self.assertFalse(hasattr(plan, "apply"))
+        cat.edit.assert_not_awaited()
         child.edit.assert_not_called()
         cat.permissions_for.return_value = discord.Permissions.none()
         with self.assertRaises(Problem):
             await preview(self.guild, self.settings, Request("voice", "meeting", 11))
-
-    async def test_confirmation_guards(self) -> None:
-        plan = await preview(self.guild, self.settings, Request("category", "Events"))
-        expired = Confirmation(self.settings, plan, 99)
-        expired.deadline = 0
-        with self.assertRaises(Problem):
-            await expired.finish(self.i, apply=True)
-        confirm = Confirmation(self.settings, plan, 99)
-        self.guild.fetch_channels.return_value = [
-            make_channel(discord.CategoryChannel, 11, "Events")
-        ]
-        with self.assertRaises(Problem):
-            await confirm.finish(self.i, apply=True)
-        self.guild.create_category.assert_not_called()
-        self.guild.fetch_channels.return_value = []
-        confirm = Confirmation(self.settings, plan, 99)
-        self.i.response.is_done.return_value = True
-        await confirm.finish(self.i, apply=True)
-        with self.assertRaises(Problem):
-            await confirm.finish(self.i, apply=True)
-        self.guild.create_category.assert_awaited_once()
-        self.assertTrue(self.i.followup.send.await_args.kwargs["ephemeral"])
 
     async def test_staff_button_flow_and_cancel(self) -> None:
         self.i.user.roles = [self.roles[4]]
@@ -223,22 +196,6 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         self.i.response.is_done.return_value = True
         await menu.children[0].callback(self.i)
         self.i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-        confirmation = self.i.followup.send.await_args.kwargs["view"]
-        self.assertIn("Meeting Room", confirmation.plan.summary)
-        self.assertTrue(await confirmation.interaction_check(self.i))
-        await confirmation.children[1].callback(self.i)
+        self.assertIn("preview only", self.i.followup.send.await_args.args[0])
+        self.assertNotIn("view", self.i.followup.send.await_args.kwargs)
         self.guild.create_category.assert_not_called()
-        with self.assertRaises(Problem):
-            await confirmation.children[0].callback(self.i)
-        self.i.user.roles = []
-        self.assertFalse(await confirmation.interaction_check(self.i))
-
-    async def test_changed_permissions_invalidate_preview(self) -> None:
-        cat = make_channel(discord.CategoryChannel, 11, "Dev")
-        self.guild.fetch_channels.return_value = [cat]
-        plan = await preview(self.guild, self.settings, Request("permissions", target=11))
-        confirm = Confirmation(self.settings, plan, 99)
-        cat.overwrites = {self.roles[2]: discord.PermissionOverwrite(view_channel=True)}
-        with self.assertRaisesRegex(Problem, "Discord changed"):
-            await confirm.finish(self.i, apply=True)
-        cat.edit.assert_not_called()

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import discord
 
+from bot.policy.model import GUILD
+
 HI_BUTTON_CUSTOM_ID = "gdg:hi:greet"
 
 
@@ -23,6 +25,9 @@ class HiView(discord.ui.View):
         button: discord.ui.Button[HiView],
     ) -> None:
         del button
+        if not interaction.guild or str(interaction.guild.id) != GUILD:
+            await interaction.response.send_message("Use the members server.", ephemeral=True)
+            return
         await interaction.response.send_message(
             f"Hi, {interaction.user.mention}! 👋 Welcome to GDG Ghardaia.",
             ephemeral=True,

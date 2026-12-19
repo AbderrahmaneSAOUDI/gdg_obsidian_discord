@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dotenv import find_dotenv, load_dotenv
+
+from bot.policy.model import CATEGORIES, GUILD, ROLES
 
 DEPARTMENTS = {
     "Relations": "Partnerships, sponsors and community outreach",
@@ -25,10 +27,16 @@ class Department:
 class Settings:
     """Runtime configuration loaded from environment variables."""
 
-    token: str
-    guild_id: int | None = None
+    token: str = field(repr=False)
+    guild_id: int = int(GUILD)
+    president_id: int | None = None
+    enable_policy: bool = False
+    enable_new_role: bool = False
     staff_role_ids: frozenset[int] = frozenset()
     welcome_channel_id: int | None = None
+    enable_member_export: bool = False
+    staff_channel_id: int | None = None
+    directory_channel_id: int | None = None
     member_role_id: int | None = None
     departments: tuple[Department, ...] = tuple(Department(n) for n in DEPARTMENTS)
 
@@ -70,6 +78,8 @@ def load_settings(*, load_env_file: bool = True) -> Settings:
         raise ValueError("Set DISCORD_TOKEN in .env.local or the process environment.")
 
     guild_id = _parse_optional_int("GUILD_ID", os.getenv("GUILD_ID"))
+    if guild_id is not None and str(guild_id) != GUILD:
+        raise ValueError("GUILD_ID must match GDG Ghardaia Members.")
     staff_role_ids = _parse_id_set("STAFF_ROLE_IDS", os.getenv("STAFF_ROLE_IDS"))
     welcome_channel_id = _parse_optional_int(
         "WELCOME_CHANNEL_ID",
@@ -95,11 +105,33 @@ def load_settings(*, load_env_file: bool = True) -> Settings:
         for d in departments
     ):
         raise ValueError("Department roles must be separate from staff and member roles.")
+
+    def flag(name: str) -> bool:
+        value = os.getenv(name, "false").strip().lower() or "false"
+        if value not in {"true", "false"}:
+            raise ValueError(f"{name} must be true or false.")
+        return value == "true"
+
+    policy = flag("ENABLE_ACCESS_POLICY")
+    auto = flag("ENABLE_NEW_ROLE")
+    if auto and (not policy or not flag("EXTERNAL_AUTOROLE_DISABLED")):
+        raise ValueError("Check existing automation before enabling NEW.")
+    if policy:
+        departments = tuple(
+            Department(n, int(ROLES[n]), int(CATEGORIES[f"{n.upper()} TEAM"])) for n in DEPARTMENTS
+        )
+        member_role_id = int(ROLES["MEMBER"])
     return Settings(
+        enable_member_export=flag("ENABLE_MEMBER_EXPORT"),
+        staff_channel_id=optional_id("STAFF_CHANNEL_ID"),
+        directory_channel_id=optional_id("DIRECTORY_CHANNEL_ID"),
         departments=departments,
         member_role_id=member_role_id,
         token=token,
-        guild_id=guild_id,
+        guild_id=int(GUILD),
+        president_id=optional_id("DELEGATED_PRESIDENT_ID"),
+        enable_policy=policy,
+        enable_new_role=auto,
         staff_role_ids=staff_role_ids,
         welcome_channel_id=welcome_channel_id,
     )

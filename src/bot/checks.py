@@ -2,17 +2,27 @@ from __future__ import annotations
 
 import discord
 
+from bot.policy.model import GUILD
+
 
 def is_staff(interaction: discord.Interaction, staff_role_ids: frozenset[int]) -> bool:
     """Return True if the interacting member is staff in the current guild."""
-    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+    if (
+        interaction.guild is None
+        or str(interaction.guild.id) != GUILD
+        or not isinstance(interaction.user, discord.Member)
+    ):
         return False
 
-    permissions = interaction.user.guild_permissions
+    return can_manage(interaction.user, staff_role_ids)
+
+
+def can_manage(member: discord.Member, staff_role_ids: frozenset[int]) -> bool:
+    permissions = member.guild_permissions
     if permissions.administrator or permissions.manage_guild:
         return True
 
-    return any(role.id in staff_role_ids for role in interaction.user.roles)
+    return any(role.id in staff_role_ids for role in member.roles)
 
 
 async def require_staff(interaction: discord.Interaction, staff_role_ids: frozenset[int]) -> bool:

@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
-from bot.__main__ import HI_PANEL_TEXT, build_bot
+from bot.__main__ import build_bot
 from bot.checks import is_staff, require_staff
 from bot.config import Settings, load_settings
+from bot.policy.model import GUILD
 from bot.views import HI_BUTTON_CUSTOM_ID, HiView
 
 
@@ -35,6 +36,8 @@ def _make_interaction(
 ) -> discord.Interaction:
     interaction = MagicMock(spec=discord.Interaction)
     interaction.guild = MagicMock(spec=discord.Guild) if in_guild else None
+    if in_guild:
+        interaction.guild.id = int(GUILD)
     interaction.user = user
     interaction.response = MagicMock()
     interaction.response.is_done.return_value = response_done
@@ -55,7 +58,7 @@ class ConfigTests(unittest.TestCase):
     def test_valid_settings_parse_ids(self) -> None:
         env = {
             "DISCORD_TOKEN": "test-token",
-            "GUILD_ID": "12345",
+            "GUILD_ID": GUILD,
             "STAFF_ROLE_IDS": " 111, 222 , ,333 ",
             "WELCOME_CHANNEL_ID": "999",
         }
@@ -63,7 +66,7 @@ class ConfigTests(unittest.TestCase):
             settings = load_settings(load_env_file=False)
 
         self.assertEqual(settings.token, "test-token")
-        self.assertEqual(settings.guild_id, 12345)
+        self.assertEqual(settings.guild_id, int(GUILD))
         self.assertEqual(settings.staff_role_ids, frozenset({111, 222, 333}))
         self.assertEqual(settings.welcome_channel_id, 999)
 
@@ -138,69 +141,72 @@ class HiBotTests(unittest.IsolatedAsyncioTestCase):
             ephemeral=True,
         )
 
-    async def test_build_bot_registers_hi_command_with_default_intents(self) -> None:
+    async def test_button_only_client_with_default_intents(self) -> None:
         bot = build_bot(Settings(token="test-token"))
         self.assertFalse(bot.intents.message_content)
         self.assertFalse(bot.intents.members)
         self.assertFalse(bot.intents.presences)
-        commands = {cmd.name for cmd in bot.tree.get_commands()}
-        self.assertEqual(commands, {"hi", "panel"})
+        self.assertFalse(hasattr(bot, "tree"))
+        self.assertFalse(hasattr(bot, "process_commands"))
 
-    async def test_on_ready_posts_hi_once_to_welcome_channel(self) -> None:
-        channel = MagicMock(spec=discord.TextChannel)
-        channel.send = AsyncMock()
-        bot = build_bot(Settings(token="test-token", welcome_channel_id=555))
+    async def test_ready_and_setup_are_read_only(self) -> None:
+        bot = build_bot(
+            Settings(
+                "dummy",
+                enable_policy=True,
+                staff_channel_id=12,
+                directory_channel_id=13,
+                welcome_channel_id=14,
+            )
+        )
+        with patch.object(bot, "http") as http:
+            await bot.setup_hook()
+            await bot.on_ready()
+            await bot.on_ready()
+        self.assertEqual(http.mock_calls, [])
+        self.assertEqual(len(bot.persistent_views), 3)
+        self.assertFalse(bot.tree.get_commands())
+        (group,) = bot.tree.get_commands(guild=discord.Object(int(GUILD)))
+        self.assertTrue(group.guild_only)
+        self.assertTrue(group.default_permissions.manage_guild)
+        self.assertEqual(
+            {c.name for c in group.commands},
+            {"audit", "plan", "apply", "verify", "approve", "rollback", "membership"},
+        )
+
+    def test_reject_other_guild(self) -> None:
+        with (
+            patch.dict(os.environ, {"DISCORD_TOKEN": "test", "GUILD_ID": "1"}, clear=True),
+            self.assertRaises(ValueError),
+        ):
+            load_settings(load_env_file=False)
+
+
+class SingleInstanceTests(unittest.TestCase):
+    def test_second_start_exits_before_login_and_restart_releases_lock(self) -> None:
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from bot.__main__ import main
 
         with (
-            patch.object(bot, "get_channel", return_value=channel) as get_channel,
-            patch.object(bot, "fetch_channel", new=AsyncMock()) as fetch_channel,
+            TemporaryDirectory() as home,
+            patch("bot.__main__.Path.home", return_value=Path(home)),
+            patch("bot.__main__.load_settings", return_value=Settings("dummy")),
+            patch("bot.__main__.build_bot") as build,
         ):
-            await bot.on_ready()
-            await bot.on_ready()
 
-        get_channel.assert_called_once_with(555)
-        fetch_channel.assert_not_awaited()
-        channel.send.assert_awaited_once()
-        args, kwargs = channel.send.call_args
-        self.assertEqual(args[0], HI_PANEL_TEXT)
-        self.assertIsInstance(kwargs["view"], HiView)
+            def second_start(*args: object, **kwargs: object) -> None:
+                with (
+                    self.assertLogs("gdg_bot", level="ERROR"),
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    main()
+                self.assertEqual(error.exception.code, 1)
 
-    async def test_on_ready_fetches_welcome_channel_when_not_cached(self) -> None:
-        channel = MagicMock(spec=discord.TextChannel)
-        channel.send = AsyncMock()
-        bot = build_bot(Settings(token="test-token", welcome_channel_id=777))
-
-        with (
-            patch.object(bot, "get_channel", return_value=None),
-            patch.object(bot, "fetch_channel", new=AsyncMock(return_value=channel)) as fetch,
-        ):
-            await bot.on_ready()
-
-        fetch.assert_awaited_once_with(777)
-        channel.send.assert_awaited_once()
-
-    async def test_on_ready_skips_welcome_when_unset(self) -> None:
-        bot = build_bot(Settings(token="test-token"))
-
-        with (
-            patch.object(bot, "get_channel") as get_channel,
-            patch.object(bot, "fetch_channel", new=AsyncMock()) as fetch_channel,
-        ):
-            await bot.on_ready()
-
-        get_channel.assert_not_called()
-        fetch_channel.assert_not_awaited()
-
-    async def test_on_ready_handles_forbidden_send(self) -> None:
-        channel = MagicMock(spec=discord.TextChannel)
-        forbidden = discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "Missing Access")
-        channel.send = AsyncMock(side_effect=forbidden)
-        bot = build_bot(Settings(token="test-token", welcome_channel_id=888))
-
-        with (
-            patch.object(bot, "get_channel", return_value=channel),
-            self.assertLogs("gdg_bot", level="ERROR") as logs,
-        ):
-            await bot.on_ready()
-
-        self.assertTrue(any("WELCOME_CHANNEL_ID=888" in line for line in logs.output))
+            build.return_value.run.side_effect = second_start
+            main()
+            build.assert_called_once()
+            build.return_value.run.side_effect = None
+            main()
+            self.assertEqual(build.call_count, 2)

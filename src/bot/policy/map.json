@@ -1,0 +1,429 @@
+{
+  "guild_id": "1037696683330506802",
+  "roles": {
+    "ADMIN": "1037705654980317224",
+    "CORE": "1415741707420696657",
+    "President": "1415440874032205934",
+    "V-President": "1415441277343895612",
+    "IR-HR": "1037706246171676702",
+    "Relations Co-Manager": "1415746859649204356",
+    "Logistics Co-Manager": "1548335261916860426",
+    "Media Co-Manager": "1415790097315397844",
+    "Design Co-Manager": "1415792645149687859",
+    "Dev Co-Manager": "1415794418950082560",
+    "Ticket Tool": "1579107428560273431",
+    "Discord": "1415449016799596644",
+    "🆕 NEW": "1296550396214378547",
+    "Relations": "1439142737680269362",
+    "Logistics": "1415789979627683870",
+    "Media": "1439142832806957147",
+    "Design": "1439142883478343825",
+    "Dev": "1439142894882783272",
+    "ALUMNI": "1053326415153610872",
+    "MEMBER": "1301863487684874322",
+    "THEE POLYGON Manager": "1576191847905235035",
+    "THEE POLYGON": "1565504702018486283",
+    "Relations Advisor": "1580166898660679862",
+    "Logistic Advisor": "1580167010640339117",
+    "Media Advisor": "1580167060795957298",
+    "Design Advisor": "1580167858430943322",
+    "Dev Advisor": "1580167961296244886",
+    "⛰️": "1582430611199623310",
+    "@everyone": "1037696683330506802"
+  },
+  "categories": {
+    "╭-➤ ADMIN PANEL": {
+      "id": "1302348173003587676",
+      "channels": {
+        "🟥🎧・admin・room": {
+          "id": "1304431641485115412",
+          "kind": "voice"
+        },
+        "🔴📢・admin・announcements": {
+          "id": "1415312682709684224",
+          "kind": "news"
+        },
+        "🔴💭・admin・chat": {
+          "id": "1302389999521763399",
+          "kind": "text"
+        },
+        "🔴💡・admin・suggestions": {
+          "id": "1418262682322206862",
+          "kind": "text"
+        },
+        "🔴👾・bot・commands": {
+          "id": "1319769144249548871",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ 5arja": {
+      "id": "1582322092764958800",
+      "channels": {
+        "⛰️・5rja・chat": {
+          "id": "1582323332932436038",
+          "kind": "text"
+        },
+        "⛰️・5rja・pictures": {
+          "id": "1583063581585444936",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ MANAGERS": {
+      "id": "1576188509146845388",
+      "channels": {
+        "🟥🇬🇧・thee・polygon・managers・room": {
+          "id": "1567888370925969528",
+          "kind": "voice"
+        },
+        "🔴🇬🇧・managers・thee・polygon": {
+          "id": "1566553982812291213",
+          "kind": "text"
+        },
+        "🔴🟡・managers・relations": {
+          "id": "1558947052275236965",
+          "kind": "text"
+        },
+        "🔴🟤・managers・logistics": {
+          "id": "1558948132388347964",
+          "kind": "text"
+        },
+        "🔴🔵・managers・media": {
+          "id": "1415370146687615178",
+          "kind": "text"
+        },
+        "🔴🟢・managers・design": {
+          "id": "1415372663634792488",
+          "kind": "text"
+        },
+        "🔴🟣・managers・dev": {
+          "id": "1415369657623380088",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ TICKETS": {
+      "id": "1579110890643529758",
+      "channels": {
+        "🎫・ticket・log": {
+          "id": "1579111467448401972",
+          "kind": "text"
+        },
+        "🎫・create・ticket": {
+          "id": "1579111150333989005",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ GENERAL": {
+      "id": "1037696683330506808",
+      "channels": {
+        "👋・introduce・yourself": {
+          "id": "1319766972111519834",
+          "kind": "text"
+        },
+        "💭・general・chat": {
+          "id": "1246249041650647090",
+          "kind": "text"
+        },
+        "💭・ask・your・question": {
+          "id": "1415366245209079959",
+          "kind": "text"
+        },
+        "✨・opportunities": {
+          "id": "1544389629795369053",
+          "kind": "text"
+        },
+        "📂・resources": {
+          "id": "1415308598329737276",
+          "kind": "text"
+        },
+        "💡・suggestions": {
+          "id": "1544394685475463179",
+          "kind": "text"
+        },
+        "✅・polls": {
+          "id": "1260346915313418321",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ EXTRAS": {
+      "id": "1415366706758418613",
+      "channels": {
+        "🎮・gaming・room": {
+          "id": "1415367901501980723",
+          "kind": "voice"
+        },
+        "😂・chilling・room": {
+          "id": "1415368589510443189",
+          "kind": "voice"
+        },
+        "😂・chilling・chat": {
+          "id": "1250521043668308019",
+          "kind": "text"
+        },
+        "😜・memes": {
+          "id": "1415366991287550154",
+          "kind": "text"
+        },
+        "📖・library": {
+          "id": "1415367215091552266",
+          "kind": "text"
+        },
+        "📸・photography": {
+          "id": "1415367304534954036",
+          "kind": "text"
+        },
+        "🎮・gaming": {
+          "id": "1415367573188378725",
+          "kind": "text"
+        },
+        "🕋・islamic・chat": {
+          "id": "1415367736460050583",
+          "kind": "text"
+        },
+        "🧠・knowledge": {
+          "id": "1581246661680697424",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ HR TEAM": {
+      "id": "1246196754353881309",
+      "channels": {
+        "🟧🎧・hr・room": {
+          "id": "1250170066427838465",
+          "kind": "voice"
+        },
+        "🔴🔴・admin・hr": {
+          "id": "1415322938076565654",
+          "kind": "text"
+        },
+        "🟠💭・hr・chat": {
+          "id": "1250168130139852912",
+          "kind": "text"
+        },
+        "🟠💭・discord・chat": {
+          "id": "1415322357731692565",
+          "kind": "text"
+        },
+        "🟠💭・hr・core・team": {
+          "id": "1580312360248287318",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ RELATIONS TEAM": {
+      "id": "1297206520081023075",
+      "channels": {
+        "🟨🎧・relations・room": {
+          "id": "1296577887897649236",
+          "kind": "voice"
+        },
+        "🟡💭・rel・advisor": {
+          "id": "1580176862431412304",
+          "kind": "text"
+        },
+        "🟡📢・rel・announcements": {
+          "id": "1415371221411037305",
+          "kind": "news"
+        },
+        "🟡💭・rel・chat": {
+          "id": "1415371657165406208",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ LOGISTICS TEAM": {
+      "id": "1560593839595462656",
+      "channels": {
+        "🟫🎧・logistics・room": {
+          "id": "1558949192188170313",
+          "kind": "voice"
+        },
+        "🟤💭・logistics・advisor": {
+          "id": "1580523928479338496",
+          "kind": "text"
+        },
+        "🟤📢・logistics・announcements": {
+          "id": "1558948587218407485",
+          "kind": "news"
+        },
+        "🟤💭・logistics・chat": {
+          "id": "1558948786745770084",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ MEDIA TEAM": {
+      "id": "1297206793428140032",
+      "channels": {
+        "🟦🎧・media・room": {
+          "id": "1296578203447726100",
+          "kind": "voice"
+        },
+        "🔵💭・media・advisor": {
+          "id": "1580524310391693393",
+          "kind": "text"
+        },
+        "🔵📢・media・announcements": {
+          "id": "1415363514196955167",
+          "kind": "news"
+        },
+        "🔵💭・media・chat": {
+          "id": "1037700395595743262",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ DESIGN TEAM": {
+      "id": "1297206724104556565",
+      "channels": {
+        "🟩🎧・design・room": {
+          "id": "1296578382728790026",
+          "kind": "voice"
+        },
+        "🟢💭・design・advisor": {
+          "id": "1580524462514774167",
+          "kind": "text"
+        },
+        "🟢📢・design・announcements": {
+          "id": "1415372561692360714",
+          "kind": "news"
+        },
+        "🟢💭・design・chat": {
+          "id": "1299342235707510885",
+          "kind": "text"
+        },
+        "🟢📂・design・resources": {
+          "id": "1037700414914703400",
+          "kind": "text"
+        },
+        "🟢💡・design・inspiration": {
+          "id": "1314586910802448394",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ DEV TEAM": {
+      "id": "1310696641313116200",
+      "channels": {
+        "🟪🎧・dev・room": {
+          "id": "1310725551492956273",
+          "kind": "voice"
+        },
+        "🟣💭・dev・advisor": {
+          "id": "1580550930821025802",
+          "kind": "text"
+        },
+        "🟣📢・dev・announcements": {
+          "id": "1415361237126221885",
+          "kind": "news"
+        },
+        "🟣💭・dev・chat": {
+          "id": "1310723903789994066",
+          "kind": "text"
+        },
+        "🟣📂・resources": {
+          "id": "1314584762047922206",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ EVENTS": {
+      "id": "1561096483451834388",
+      "channels": {
+        "🎧・event-drawing-room": {
+          "id": "1561084369081344050",
+          "kind": "voice"
+        },
+        "🎨・event-drawing-room": {
+          "id": "1561084213640564746",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ THEE POLYGON": {
+      "id": "1565514210514051214",
+      "channels": {
+        "⚪🇬🇧・thee・polygon・room": {
+          "id": "1565516672645996636",
+          "kind": "voice"
+        },
+        "⚪🇬🇧・thee・polygon・general": {
+          "id": "1565518064701800599",
+          "kind": "text"
+        }
+      }
+    },
+    "╭-➤ STUDY": {
+      "id": "1569461909969707121",
+      "channels": {
+        "📚・study・Lesson discussion": {
+          "id": "1569845648533225482",
+          "kind": "voice"
+        },
+        "📚・study・chat": {
+          "id": "1569462792627683350",
+          "kind": "text"
+        },
+        "📚・study・c-language-and-algorithms": {
+          "id": "1569845253819736084",
+          "kind": "text"
+        }
+      }
+    },
+    "🗑 BIN": {
+      "id": "1296808015701217280",
+      "channels": {
+        "🔵💭・media・video・montage": {
+          "id": "1415365785932664973",
+          "kind": "text"
+        }
+      }
+    }
+  },
+  "uncategorized": {
+    "🔐・log・in": {
+      "id": "1037701409761677394",
+      "kind": "text"
+    }
+  },
+  "activities": {
+    "polygon": {
+      "manager": "THEE POLYGON Manager",
+      "participant": "THEE POLYGON",
+      "coordination": [
+        "1567888370925969528",
+        "1566553982812291213"
+      ],
+      "category": "1565514210514051214",
+      "work": [
+        "1565516672645996636",
+        "1565518064701800599"
+      ]
+    },
+    "drawing": {
+      "manager": null,
+      "participant": null,
+      "coordination": [],
+      "category": "1561096483451834388",
+      "work": [
+        "1561084369081344050",
+        "1561084213640564746"
+      ]
+    },
+    "5arja": {
+      "manager": null,
+      "participant": null,
+      "coordination": [],
+      "category": "1582322092764958800",
+      "work": [
+        "1582323332932436038",
+        "1583063581585444936"
+      ]
+    }
+  }
+}

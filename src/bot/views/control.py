@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
-import time
 from collections.abc import Callable, Coroutine
+from contextlib import closing
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -11,14 +12,16 @@ from typing import Any
 import discord
 from discord import ui
 
-from bot.checks import require_staff
+from bot.checks import can_manage, require_staff
 from bot.config import DEPARTMENTS, Settings
-from bot.workspaces import Plan, Preset, Problem, Request, category_for, preview, role
+from bot.inventory import export_inventory
+from bot.policy.model import GUILD, ROLES, TECH
+from bot.workspaces import Preset, Problem, Request, category_for, preview, role
 
 LOGGER = logging.getLogger(__name__)
 type Interaction = discord.Interaction
 type Handler = Callable[[Interaction], Coroutine[Any, Any, None]]
-LOCK = asyncio.Lock()
+EXPORT_LOCK = asyncio.Lock()
 NO_PINGS = discord.AllowedMentions.none()
 
 
@@ -31,11 +34,21 @@ async def reply(i: Interaction, text: str, view: ui.View | None = None) -> None:
 
 
 async def error_reply(i: Interaction, exc: Exception) -> None:
+    if isinstance(exc, discord.InteractionResponded) or (
+        isinstance(exc, discord.HTTPException) and exc.code in {10062, 40060}
+    ):
+        # A lost acknowledgement race cannot be retried, even if is_done() is false.
+        LOGGER.warning("Interaction expired or already acknowledged. Check for duplicate bots.")
+        return
     if isinstance(exc, Problem):
-        await reply(i, str(exc))
+        message = str(exc)
     else:
         LOGGER.error("Panel action failed", exc_info=exc)
-        await reply(i, "Action failed. Check bot permissions and try again.")
+        message = "Action failed. Check bot permissions and try again."
+    try:
+        await reply(i, message)
+    except (discord.HTTPException, discord.InteractionResponded):
+        LOGGER.exception("Could not deliver the private panel error")
 
 
 class Menu(ui.View):
@@ -47,10 +60,17 @@ class Menu(ui.View):
         self.public = public
 
     async def interaction_check(self, i: Interaction) -> bool:
-        if not i.guild or (self.settings.guild_id and i.guild.id != self.settings.guild_id):
+        if not i.guild or str(i.guild.id) != GUILD or not isinstance(i.user, discord.Member):
             await reply(i, "Use this panel in the configured server.")
             return False
-        return self.public or await require_staff(i, self.settings.staff_role_ids)
+        if self.public:
+            return True
+        if not await require_staff(i, self.settings.staff_role_ids):
+            return False
+        if any(str(r.id) == ROLES[TECH] for r in i.user.roles):
+            await reply(i, "Private reports are restricted.")
+            return False
+        return True
 
     async def on_error(self, i: Interaction, error: Exception, item: ui.Item) -> None:
         await error_reply(i, error)
@@ -93,44 +113,14 @@ class Directory(Menu):
             )
         menu = Menu(self.settings)
         request = Request("workspace", preset=Preset.DEPARTMENT, teams=(name,))
-        menu.button(
-            "Create missing workspace items", partial(review, settings=self.settings, req=request)
-        )
+        menu.button("Preview workspace", partial(review, settings=self.settings, req=request))
         await reply(i, "\n".join(lines), menu)
 
 
 async def review(i: Interaction, *, settings: Settings, req: Request) -> None:
     await i.response.defer(ephemeral=True, thinking=True)
     plan = await preview(i.guild, settings, req)
-    await reply(i, plan.summary, Confirmation(settings, plan, i.user.id))
-
-
-class Confirmation(Menu):
-    def __init__(self, settings: Settings, plan: Plan, owner: int) -> None:
-        super().__init__(settings)
-        self.plan = plan
-        self.owner = owner
-        self.deadline = time.monotonic() + 90
-        self.used = False
-        self.button("Confirm", partial(self.finish, apply=True))
-        self.button("Cancel", partial(self.finish, apply=False))
-
-    async def finish(self, i: Interaction, *, apply: bool) -> None:
-        if i.user.id != self.owner or self.used or time.monotonic() >= self.deadline:
-            raise Problem("Invalid or expired confirmation. Preview again.")
-        self.used = True
-        if not apply:
-            await reply(i, "Cancelled.")
-            return
-        await i.response.defer(ephemeral=True, thinking=True)
-        async with LOCK:
-            if time.monotonic() >= self.deadline:
-                raise Problem("Expired. Preview again.")
-            current = await preview(i.guild, self.settings, self.plan.request)
-            if current.snapshot != self.plan.snapshot:
-                raise Problem("Discord changed. Preview again.")
-            result = await current.apply(i.guild, i.user.id)
-        await reply(i, result)
+    await reply(i, "Legacy preview only. Use /gdg plan for approved scopes.\n" + plan.summary)
 
 
 async def choose_preset(i: Interaction, settings: Settings, req: Request) -> None:
@@ -171,7 +161,7 @@ class NameModal(ui.Modal):
         self.req = req
 
     async def on_submit(self, i: Interaction) -> None:
-        if not await require_staff(i, self.settings.staff_role_ids):
+        if not await Menu(self.settings).interaction_check(i):
             return
         name = self.name.value.strip()
         request = replace(self.req, name=name.lower() if self.req.action == "text" else name)
@@ -189,6 +179,41 @@ class ControlPanel(Menu):
         super().__init__(settings, persistent=True)
         for action in ("departments", "categories", "channels", "permissions"):
             self.button(action.title(), partial(self.open, action=action), f"gdg:control:{action}")
+
+        self.button("Export server", self.export, "gdg:control:export")
+
+    async def export(self, i: Interaction) -> None:
+        if not await self.interaction_check(i):
+            return
+        if EXPORT_LOCK.locked():
+            await reply(i, "Another export is running. Try again shortly.")
+            return
+        async with EXPORT_LOCK:
+            await i.response.defer(ephemeral=True, thinking=True)
+            LOGGER.info("Building server inventory...")
+            data, status = await export_inventory(i.guild, self.settings.enable_member_export)
+            if len(data) > i.filesize_limit:
+                await reply(
+                    i, "Workbook exceeds Discord's upload limit. Try a structure-only export."
+                )
+                return
+            # Recheck staff membership after the potentially long roster fetch.
+            member = await i.guild.fetch_member(i.user.id)
+            if not can_manage(member, self.settings.staff_role_ids) or any(
+                str(r.id) == ROLES[TECH] for r in member.roles
+            ):
+                await reply(i, "Staff access is required to download this export.")
+                return
+            with closing(
+                discord.File(io.BytesIO(data), filename=f"gdg-{i.guild.id}.xlsx")
+            ) as attachment:
+                await i.followup.send(
+                    f"Private server inventory. {status}",
+                    file=attachment,
+                    ephemeral=True,
+                    allowed_mentions=NO_PINGS,
+                )
+            LOGGER.info("Inventory delivered for guild %s to staff %s", i.guild.id, i.user.id)
 
     async def open(self, i: Interaction, *, action: str) -> None:
         if action == "departments":
