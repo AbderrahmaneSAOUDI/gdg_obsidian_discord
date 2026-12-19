@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
+
+DEPARTMENTS = {
+    "Relations": "Partnerships, sponsors and community outreach",
+    "Logistics": "Venues, equipment and event operations",
+    "Media": "Photography, video and social coverage",
+    "Design": "Visual identity and creative assets",
+    "Dev": "Software, websites and technical projects",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Department:
+    name: str
+    role_id: int | None = None
+    category_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Runtime configuration loaded from environment variables."""
+
+    token: str
+    guild_id: int | None = None
+    staff_role_ids: frozenset[int] = frozenset()
+    welcome_channel_id: int | None = None
+    member_role_id: int | None = None
+    departments: tuple[Department, ...] = tuple(Department(n) for n in DEPARTMENTS)
+
+
+def _parse_optional_int(name: str, raw: str | None) -> int | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer ID.") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer ID.")
+    return value
+
+
+def _parse_id_set(name: str, raw: str | None) -> frozenset[int]:
+    if raw is None or not raw.strip():
+        return frozenset()
+    ids: set[int] = set()
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        parsed = _parse_optional_int(name, item)
+        if parsed is not None:
+            ids.add(parsed)
+    return frozenset(ids)
+
+
+def load_settings(*, load_env_file: bool = True) -> Settings:
+    """Load and validate bot settings from environment variables."""
+    if load_env_file:
+        load_dotenv()
+
+    token = os.getenv("DISCORD_TOKEN", "").strip()
+    if not token:
+        raise ValueError("DISCORD_TOKEN is required. Copy .env.example to .env and set it.")
+
+    guild_id = _parse_optional_int("GUILD_ID", os.getenv("GUILD_ID"))
+    staff_role_ids = _parse_id_set("STAFF_ROLE_IDS", os.getenv("STAFF_ROLE_IDS"))
+    welcome_channel_id = _parse_optional_int(
+        "WELCOME_CHANNEL_ID",
+        os.getenv("WELCOME_CHANNEL_ID"),
+    )
+
+    def optional_id(key: str) -> int | None:
+        return _parse_optional_int(key, os.getenv(key))
+
+    departments = tuple(
+        Department(
+            name, optional_id(f"{name.upper()}_ROLE_ID"), optional_id(f"{name.upper()}_CATEGORY_ID")
+        )
+        for name in DEPARTMENTS
+    )
+    member_role_id = optional_id("MEMBER_ROLE_ID")
+    for ids in ([d.role_id for d in departments], [d.category_id for d in departments]):
+        configured = [i for i in ids if i is not None]
+        if len(configured) != len(set(configured)):
+            raise ValueError("Departments must use distinct roles and categories.")
+    if any(
+        d.role_id and (d.role_id in staff_role_ids or d.role_id == member_role_id)
+        for d in departments
+    ):
+        raise ValueError("Department roles must be separate from staff and member roles.")
+    return Settings(
+        departments=departments,
+        member_role_id=member_role_id,
+        token=token,
+        guild_id=guild_id,
+        staff_role_ids=staff_role_ids,
+        welcome_channel_id=welcome_channel_id,
+    )
