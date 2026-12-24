@@ -147,12 +147,11 @@ def governance(s: State, scope: Scope) -> None:
             if c.name.endswith("admin・hr"):
                 for name in grants:
                     rid = ROLES[name]
-                    visible = (
-                        cid in s.channels
-                        and rid in s.roles
-                        and s.for_role(s.channels[cid], rid) & VIEW
-                    )
-                    grants[name] = (READ, 0) if visible else READER
+                    if cid in s.channels and rid in s.roles:
+                        access = s.for_role(s.channels[cid], rid)
+                        # A new reader restriction must not remove existing CORE
+                        # thread rights from a member who also holds IR-HR.
+                        grants[name] = (READ | (access & WRITE), 0) if access & VIEW else READER
             scope.targets[cid] = Policy("المجلس والموارد البشرية", grants)
     matches = [
         cid
@@ -190,10 +189,16 @@ def community(s: State, scope: Scope) -> None:
                 effective = s.for_role(current, member)
                 if effective & VIEW and not effective & SEND:
                     rights = READER
-            if c.name.endswith(("knowledge", "polls")):
+            if c.name.endswith("knowledge"):
                 rights = READER
-            if "ask・your" in c.name:
-                rights = (READ | THREAD, SEND)
+            if c.name.endswith(("polls", "ask・your・question")) and current and member in s.roles:
+                # Mirror only current posting rights, including replies independently.
+                access = s.for_role(current, member)
+                rights = (READ | (access & WRITE), WRITE & ~access)
+                scope.notes.append(
+                    f"{c.name} | تثبيت سياسة MEMBER ومطابقة ALUMNI في الكتابة "
+                    f"والردود فقط | نشر {bool(access & SEND)}، رد {bool(access & THREAD)}"
+                )
             if c.kind == "category":
                 rights = (READ | SEND | THREAD | VOICE, 0)
             grants = {"MEMBER": rights, "ALUMNI": rights}
@@ -279,6 +284,26 @@ def activity(s: State, scope: Scope, name: str) -> None:
         or manager not in ROLES
         or participant not in ROLES
         or not set(coordination) <= set(children(MANAGERS))
+        or any(
+            EXPECTED[cid].name.endswith(tuple("・" + team.lower() for team in TEAMS))
+            for cid in coordination
+        )
+        or {manager, participant}
+        & {
+            CORE,
+            TECH,
+            HR,
+            NEW,
+            "MEMBER",
+            "ALUMNI",
+            "President",
+            "V-President",
+            "ADMIN",
+            "@everyone",
+            "Ticket Tool",
+            *TEAMS,
+            *(n for n in ROLES if n.endswith((" Advisor", " Co-Manager"))),
+        }
         or any(
             other != key
             and (

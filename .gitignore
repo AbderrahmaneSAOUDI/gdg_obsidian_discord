@@ -211,7 +211,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-.env
-.env.*
-!.env.example
 .gdg-private/
+gdg-*.xlsx

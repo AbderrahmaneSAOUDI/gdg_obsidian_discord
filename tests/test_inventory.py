@@ -202,3 +202,18 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
             i.response.send_message.assert_not_awaited()
             i.followup.send.assert_not_awaited()
             self.guild.fetch_roles.assert_not_awaited()
+
+    async def test_incomplete_roster_and_exact_masks(self) -> None:
+        self.guild.member_count = 2
+        channel = self.guild.fetch_channels.return_value[1]
+        mask = 1 << 60
+        channel._overwrites = [
+            SimpleNamespace(is_role=lambda: False, id=self.member.id, allow=mask, deny=2048)
+        ]
+        with self.assertLogs("bot.inventory", level="ERROR"):
+            data, status = await export_inventory(self.guild, True)
+        assert "omitted" in status
+        with ZipFile(io.BytesIO(data)) as book:
+            strings = book.read("xl/sharedStrings.xml").decode()
+            assert str(mask) in strings
+            assert "testuser" not in strings

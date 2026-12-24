@@ -24,6 +24,7 @@ class GdgBot(discord.Client):
     def __init__(self, settings: Settings) -> None:
         intents = discord.Intents.default()
         intents.members = settings.enable_member_export or settings.enable_policy
+        intents.message_content = settings.enable_message_export
         super().__init__(
             intents=intents, chunk_guilds_at_startup=False, http_trace=prevent_duplicate_creation()
         )
@@ -42,7 +43,8 @@ class GdgBot(discord.Client):
 
     async def on_member_join(self, member: discord.Member) -> None:
         if (
-            not self.settings.enable_new_role
+            self.settings.dry_run
+            or not self.settings.enable_new_role
             or not self.settings.enable_policy
             or member.bot
             or str(member.guild.id) != GUILD
@@ -56,8 +58,8 @@ class GdgBot(discord.Client):
 
 async def register(bot: GdgBot) -> None:
     """Explicit installation only. Upsert our guild group, preserving other commands."""
-    if not bot.settings.enable_policy:
-        raise ValueError("Enable access policy before registering commands.")
+    if not bot.settings.enable_policy or bot.settings.dry_run:
+        raise ValueError("Command registration is disabled in preview mode.")
     async with bot:
         await bot.login(bot.settings.token)
         command = bot.tree.get_command("gdg", guild=discord.Object(int(GUILD)))

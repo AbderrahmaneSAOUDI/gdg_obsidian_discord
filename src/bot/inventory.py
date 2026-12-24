@@ -69,6 +69,8 @@ def workbook(
         for c in channels:
             parent = categories.get(c.category_id)
             sync[c.id] = ("Yes" if c.overwrites == parent.overwrites else "No") if parent else ""
+            # PermissionOverwrite.pair() drops flags unknown to this discord.py release.
+            raw = {(ow.is_role(), ow.id): ow for ow in getattr(c, "_overwrites", ())}
             for target, overwrite in c.overwrites.items():
                 is_role = (
                     isinstance(target, discord.Role)
@@ -76,6 +78,9 @@ def workbook(
                 )
                 names = role_names if is_role else users
                 allow, deny = overwrite.pair()
+                if original := raw.get((is_role, target.id)):
+                    allow = discord.Permissions(original.allow)
+                    deny = discord.Permissions(original.deny)
                 overrides.append(
                     (
                         c.name,
@@ -197,8 +202,13 @@ async def export_inventory(guild: discord.Guild, include_members: bool) -> tuple
     if include_members:
         try:
             members = [m async for m in guild.fetch_members(limit=None)]
+            if (isinstance(guild.member_count, int) and guild.member_count != len(members)) or len(
+                {m.id for m in members}
+            ) != len(members):
+                raise discord.ClientException("Incomplete or changing member list")
             status = f"Members including bots: {len(members)}."
         except (discord.HTTPException, discord.ClientException):
+            members = None
             LOGGER.exception("Roster unavailable for guild %s", guild.id)
             status = "Roster omitted. Member fetch failed. Check Server Members Intent and retry."
     data = await asyncio.to_thread(workbook, guild, roles, channels, members, status)

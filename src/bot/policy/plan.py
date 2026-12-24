@@ -14,14 +14,17 @@ from bot.policy.model import (
     EXPECTED,
     GUILD,
     HR,
+    REACT,
     READ,
     ROLES,
     ROOM,
     SEND,
+    STREAM,
     TECH,
     THREAD,
     VIEW,
     VOICE,
+    WRITE,
     Channel,
     Pair,
     Person,
@@ -29,6 +32,7 @@ from bot.policy.model import (
     State,
     bits,
     digest,
+    flags,
 )
 from bot.policy.rules import (
     BIN,
@@ -133,16 +137,18 @@ def desired(s: State, c: Channel, policy: Policy) -> Channel:
         if role and (role.managed or role.permissions & ADMIN or target == ROLES["ADMIN"]):
             continue
         if policy.archive:
-            if (role and target in {ROLES[n] for n in policy.clear}) or (
-                person and allow and not person.bot and not s.base(person, target[2:]) & ADMIN
-            ):
+            if role and target in {ROLES[n] for n in policy.clear}:
                 del c.rules[target]
+            elif person and allow and not person.bot and not s.base(person, target[2:]) & ADMIN:
+                # Only remove positive operational grants, never a personal restriction.
+                c.rules[target] = (0, deny)
             elif role and target in ROLES.values() and allow & VIEW:
                 c.rules[target] = (allow & ~VIEW, deny)
         elif role and (
             target in {ROLES[n] for n in policy.clear}
             or (
-                not policy.public
+                c.parent != BIN
+                and not policy.public
                 and target in ROLES.values()
                 and target not in {ROLES[n] for n in policy.grants}
                 and allow & VIEW
@@ -227,24 +233,55 @@ def impact(s: State, end: State, cid: str, plan: Plan) -> None:
     c = s.channels[cid]
     before = [s.effective(c, m, u) for u, m in s.members.items() if not m.bot]
     after = [end.effective(end.channels[cid], m, u) for u, m in s.members.items() if not m.bot]
-    history = sum(a & READ == READ and b & READ != READ for a, b in zip(after, before, strict=True))
+    category = c.kind == "category"
     summary = []
     for name, mask in (
         ("رؤية", VIEW),
         ("سجل", READ),
         ("نشر", SEND),
         ("رد في موضوع", THREAD),
+        ("إنشاء موضوع عام", bits("create_public_threads")),
+        ("إنشاء موضوع خاص", bits("create_private_threads")),
+        ("رسالة صوتية", bits("send_voice_messages")),
+        ("إضافة تفاعل", REACT),
         ("دخول", bits("connect")),
         ("كلام", bits("speak")),
+        ("بث", STREAM),
     ):
-        count = sum(x & mask == mask for x in before)
-        future = sum(x & mask == mask for x in after)
-        if count != future:
-            summary.append(f"{name} {count}→{future}")
-    status = "متزامنة" if c.parent and s.channels[c.parent].rules == c.rules else "مستقلة"
+        if category and mask != VIEW:
+            continue
+        if c.kind != "voice" and mask & (VOICE | STREAM):
+            continue
+        if c.kind == "voice" and mask & (
+            THREAD | bits("create_public_threads", "create_private_threads")
+        ):
+            continue
+        old = {i for i, x in enumerate(before) if x & mask == mask}
+        new = {i for i, x in enumerate(after) if x & mask == mask}
+        gains, losses = len(new - old), len(old - new)
+        if mask == READ:
+            summary.append(f"سجل قديم متاح لـ {gains} جدد، فقده {losses}")
+        if gains or losses:
+            summary.append(f"{name} {len(old)}→{len(new)} (+{gains} / -{losses})")
+
+    def sync(state: State) -> str:
+        if category:
+            return "تصنيف"
+        return (
+            "متزامنة"
+            if c.parent and state.channels[c.parent].rules == state.channels[cid].rules
+            else "مستقلة"
+        )
+
+    status = sync(s)
+    if status != sync(end):
+        status += " → " + sync(end)
+    changed = c != end.channels[cid]
     plan.impact.append(
-        f"{c.name} {cid} | {status} | سجل قديم متاح لـ {history} جدد | "
-        + ("، ".join(summary) or "ثبات العدّ")
+        f"{c.name} {cid} | {status} | "
+        + ("تعديل" if changed else "مطابق دون تغيير")
+        + " | "
+        + ("، ".join(summary) or "ثبات الوصول")
     )
 
 
@@ -263,14 +300,24 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
     if name == "technical-role":
         rid = ROLES[TECH]
         perms = s.roles[rid].permissions
+        if any(rid in m.roles and (m.bot or u == s.owner) for u, m in s.members.items()):
+            plan.blockers.append("رتبة Discord مستخدمة لدى المالك أو حساب آلي. راجع الأثر.")
         if perms & EXCESS:
             add(
                 end, plan, Step("role", GUILD, rid, perms, perms & ~EXCESS, "تقليص الإدارة الدائمة")
             )
         for u, m in s.members.items():
             if rid in m.roles:
+                lost = s.base(m, u) & ~end.base(m, u) & EXCESS
+                retained = end.base(m, u) & EXCESS
+                local = [
+                    cid
+                    for cid, c in end.channels.items()
+                    if end.effective(c, m, u) & (EXCESS & ~retained)
+                ]
                 plan.impact.append(
-                    f"{u} | امتيازات قبل {s.base(m, u) & EXCESS} بعد {end.base(m, u) & EXCESS}"
+                    f"{u} | يفقد {flags(lost)} | يحتفظ على مستوى السيرفر بـ {flags(retained)}"
+                    f" | امتيازات محلية إضافية في {len(local)} عنصرًا " + ", ".join(local)
                 )
         return plan
     if name == "bin":
@@ -280,16 +327,35 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
             ):
                 plan.notes.append(f"يحتاج قرارًا | وصول غير إداري في BIN {k} دون تعديل")
     if name == "community":
-        for cid, c in s.channels.items():
-            if c.parent == TICKETS and cid not in scope.targets:
-                core = s.for_role(c, ROLES[CORE])
-                if (
-                    s.for_role(c, ROLES[TECH]) & VIEW
-                    or core & (READ | SEND) != READ | SEND
-                    or s.for_role(c, GUILD) & VIEW
-                ):
-                    plan.notes.append("يحتاج قرارًا | راجع عزل التذاكر المفتوحة داخل Ticket Tool.")
-                    break
+        tickets = [
+            c for cid, c in s.channels.items() if c.parent == TICKETS and cid not in scope.targets
+        ]
+        issues = 0
+        for c in tickets:
+            core = s.for_role(c, ROLES[CORE])
+            outside = 0
+            for uid, member in s.members.items():
+                if member.bot or s.base(member, uid) & ADMIN:
+                    continue
+                access = s.effective(c, member, uid)
+                if ROLES[CORE] in member.roles:
+                    if access & (READ | SEND) != READ | SEND:
+                        issues += 1
+                elif access & VIEW:
+                    outside += 1
+                    if "u:" + uid not in c.rules or not access & SEND:
+                        issues += 1
+            if (
+                outside != 1
+                or s.for_role(c, ROLES[TECH]) & VIEW
+                or core & (READ | SEND) != READ | SEND
+                or s.for_role(c, GUILD) & VIEW
+            ):
+                issues += 1
+        plan.notes.append(
+            f"قنوات إضافية تحت TICKETS {len(tickets)} | مؤشرات تستحق المراجعة {issues} | "
+            "لا تعديل. تعذر التحقق من هوية صاحب التذكرة والأزرار من الصلاحيات وحدها."
+        )
     for u, m in s.members.items():
         if s.base(m, u) & ADMIN or m.bot:
             continue
@@ -361,7 +427,7 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
                     before = s.effective(s.channels[affected], member, uid)
                     goal = s.effective(final[affected], member, uid)
                     now = end.effective(end.channels[affected], member, uid)
-                    if now & ACCESS & ~(before | goal):
+                    if now & (ACCESS | REACT) & ~(before | goal):
                         plan.blockers.append(f"توسع مؤقت غير معتمد | {affected}")
                         break
     if scope.rename:
@@ -371,8 +437,37 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
             add(end, plan, Step("rename", cid, "", old, old.removeprefix("╭-➤ "), "إغلاق النشاط"))
     if scope.create:
         add(end, plan, Step("create", HR_TEAM, "", None, ROOM_RULES, "غرفة خاصة منذ الإنشاء"))
+    if name == "governance":
+        board = [(u, m) for u, m in s.members.items() if not m.bot and ROLES[CORE] in m.roles]
+        ann = next(k for k in scope.targets if s.channels[k].name.endswith("admin・announcements"))
+        for label, state in (("قبل", s), ("بعد", end)):
+            readers = sum(
+                state.effective(state.channels[ann], m, uid) & READ == READ for uid, m in board
+            )
+            plan.impact.append(f"قراءة إعلانات الإدارة لحاملي CORE {label} {readers}/{len(board)}")
+        if scope.create:
+            room = end.channels[ROOM_KEY]
+            if conflicts(
+                end, room, Policy("غرفة الصيانة", {HR: (READ | VOICE, 0), TECH: (READ | VOICE, 0)})
+            ):
+                plan.blockers.append("تعذر ضمان خصوصية غرفة الصيانة.")
+            count = sum(
+                bool(end.effective(room, m, uid) & VIEW)
+                for uid, m in s.members.items()
+                if not m.bot
+            )
+            plan.impact.append(f"{ROOM} | غرفة جديدة بلا سجل سابق | رؤية متوقعة لـ {count} أشخاص")
     for cid, p in scope.targets.items():
         impact(s, end, cid, plan)
+        if name == "governance" and s.channels[cid].name.endswith("admin・hr"):
+            for uid, member in s.members.items():
+                if member.bot:
+                    continue
+                old = s.effective(s.channels[cid], member, uid)
+                new = end.effective(end.channels[cid], member, uid)
+                if new & VIEW and (old ^ new) & WRITE:
+                    plan.blockers.append("تغيّر نشر admin-hr. يلزم تحديد الناشرين أولًا.")
+                    break
         if name == "community" and EXPECTED[cid].name.endswith("ticket・log"):
             for u, m in s.members.items():
                 if (

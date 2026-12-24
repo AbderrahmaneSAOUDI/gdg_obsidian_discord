@@ -31,10 +31,12 @@ class Settings:
     guild_id: int = int(GUILD)
     president_id: int | None = None
     enable_policy: bool = False
+    dry_run: bool = True
     enable_new_role: bool = False
     staff_role_ids: frozenset[int] = frozenset()
     welcome_channel_id: int | None = None
     enable_member_export: bool = False
+    enable_message_export: bool = False
     staff_channel_id: int | None = None
     directory_channel_id: int | None = None
     member_role_id: int | None = None
@@ -106,8 +108,8 @@ def load_settings(*, load_env_file: bool = True) -> Settings:
     ):
         raise ValueError("Department roles must be separate from staff and member roles.")
 
-    def flag(name: str) -> bool:
-        value = os.getenv(name, "false").strip().lower() or "false"
+    def flag(name: str, default: str = "false") -> bool:
+        value = os.getenv(name, default).strip().lower() or default
         if value not in {"true", "false"}:
             raise ValueError(f"{name} must be true or false.")
         return value == "true"
@@ -123,6 +125,7 @@ def load_settings(*, load_env_file: bool = True) -> Settings:
         member_role_id = int(ROLES["MEMBER"])
     return Settings(
         enable_member_export=flag("ENABLE_MEMBER_EXPORT"),
+        enable_message_export=flag("ENABLE_MESSAGE_EXPORT"),
         staff_channel_id=optional_id("STAFF_CHANNEL_ID"),
         directory_channel_id=optional_id("DIRECTORY_CHANNEL_ID"),
         departments=departments,
@@ -131,6 +134,7 @@ def load_settings(*, load_env_file: bool = True) -> Settings:
         guild_id=int(GUILD),
         president_id=optional_id("DELEGATED_PRESIDENT_ID"),
         enable_policy=policy,
+        dry_run=flag("POLICY_DRY_RUN", "true"),
         enable_new_role=auto,
         staff_role_ids=staff_role_ids,
         welcome_channel_id=welcome_channel_id,

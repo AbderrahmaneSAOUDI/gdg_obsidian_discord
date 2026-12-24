@@ -12,7 +12,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run pytest -v
 
-export GDG_TEST_EXPORT="$HOME/Downloads/gdg-1037696683330506802.xlsx"
+export GDG_TEST_EXPORT="$PWD/gdg-1037696683330506802.xlsx"
 uv run --with openpyxl pytest -v
 uv run --with openpyxl python -m bot.policy "$GDG_TEST_EXPORT" pilot
 mkdir -p -m 700 .gdg-private
@@ -21,13 +21,24 @@ uv run --with openpyxl python -m bot.policy "$GDG_TEST_EXPORT" departments --pri
 
 Only set `GDG_TEST_EXPORT` for the 19 December 2026 reference workbook. The optional regression checks historical counts. The remaining tests use fictional accounts and simulated REST responses. Keep private exports out of Git. The report option creates a new owner-readable file and refuses to overwrite an existing one.
 
+## Read-only review against Discord
+
+The default `POLICY_DRY_RUN=true` blocks command registration, approval, executable plan creation, apply, rollback, membership changes and automatic NEW assignments. An empty or missing setting also means preview only. The standalone audit below always uses read-only REST, even when that switch is off. It needs the official bot credentials and Server Members Intent. It opens no gateway connection and sends no messages.
+
+```bash
+mkdir -p -m 700 .gdg-private
+uv run --with openpyxl python -m bot.policy --live gdg-1037696683330506802.xlsx departments --private-report ".gdg-private/live-$(date -u +%Y%m%dT%H%M%SZ).txt"
+```
+
+The workbook is optional with `--live`. It supplies a historical comparison only. The audit checks two REST snapshots for equality and compares the complete paginated roster with Discord's approximate member count. Any mismatch stops the audit. Executable plans still require a gateway member count. Each scope in the file starts from the same snapshot. Rerun the preview after each approved stage. History counts show who gains or loses the ability to read existing messages, without fetching any content.
+
 ## Production setup after authorization
 
 1. Copy `.env.example` to `.env.local` with `cp -n .env.example .env.local` and restrict it with `chmod 600 .env.local`. Use an official bot token only. Environment variables take precedence over the local file. Never put credentials in the shared tracked `.env`.
-2. Enable Server Members Intent in the Discord application before setting `ENABLE_ACCESS_POLICY=true`. This is required to enumerate role combinations and check exceptions. Member export has a separate switch, `ENABLE_MEMBER_EXPORT`. Message content and presence stay disabled. No messages or ticket bodies are queried.
+2. Enable Server Members Intent in the Discord application before setting `ENABLE_ACCESS_POLICY=true`. This is required to enumerate role combinations and check exceptions. Member export has a separate switch, `ENABLE_MEMBER_EXPORT`. Message content stays disabled by default; only enable Message Content Intent in Discord and set `ENABLE_MESSAGE_EXPORT=true` if you want the **Clear user messages** Markdown export to include message bodies. Presence stays disabled.
 3. Only trusted central staff may use `STAFF_ROLE_IDS`. Administrator and Manage Server also pass the staff check. The guild command defaults to Manage Server. If required, allow the appropriate CORE and IR-HR staff access in Discord's integration settings and configure their staff roles. Do not grant management permissions to resolve a failed check. The owner may set a protected `DELEGATED_PRESIDENT_ID` for one current President. Neither CORE nor the Discord role authorizes execution.
 4. Review `src/bot/policy/map.json`. The policy uses its own fixed map. Legacy workspace role and category settings only affect old previews when policy mode is off. Legacy panel channel IDs are retained for compatibility. Startup will never publish a panel.
-5. Use one process and one protected state directory. Only when authorized, run the first command below to register just the guild's `/gdg` group with the bot application. It changes Discord's command registration. The second command starts the gateway and registers local handlers only.
+5. Use one process and one protected state directory. Leave preview mode on during review. Only after approval to enable writes, set `POLICY_DRY_RUN=false` in the protected production configuration. Leave NEW off until the separate automation review is complete. The first command below changes Discord's command registration and is optional for button users. Only run it with authorization. The second starts the gateway and registers local handlers only.
 
 ```bash
 uv run python -m bot register-gdg
@@ -35,6 +46,8 @@ uv run python -m bot
 ```
 
 ## Staff workflow
+
+Open **Permissions → مراجعة الوصول** from existing controls. Newly rendered controls also offer **مراجعة الوصول** directly. Choose **تدقيق خاص** or select a scope to preview it. In production, plan actions ask for the exact ID. **قرار عضوية IR-HR** asks for one person and an explicit decision. Membership checks run again on submission. The existing command equivalents remain available.
 
 | Action | Outcome |
 | --- | --- |
@@ -49,6 +62,8 @@ uv run python -m bot
 Review every exception, inherited change and expansion of history before approving. A Discord manager using plan receives only a maintenance request ID. Set `maintenance:true` when relaying such a request. IR-HR must approve it. Use verify to inspect the ID before approval. Other staff may click **Export server** on the existing controls or private audit reply. The Excel file includes roles, assignments, categories, channels and overrides. With member export disabled or unavailable the workbook flags the omitted roster. The Discord role cannot download reports or inventories.
 
 Start with `pilot`, verify, then `remaining`. The aggregate alternative is `departments`. Review `governance`, `community`, `technical-role` and `bin` separately. The technical role review identifies lost and retained privileges per account. General Manage Roles cannot be limited to technical work alone. Prefer time-limited delegation under IR-HR supervision and let administrators handle broader work. No automatic permission escalation occurs.
+
+For polls and ask-your-question, the simulator matches ALUMNI to the current MEMBER posting, thread and voice-message permissions. It keeps knowledge read-only. The admin-hr preview stops if it would change current publishing rights. Review each proposed history expansion separately.
 
 The `polygon`, `5arja` and `drawing` scopes each have a corresponding `archive-` scope. Confirm status and assignments with CORE first. For missing bindings, record approved existing role names and IDs in the map, add the dedicated channel under MANAGERS and fill in that activity's manager, participant and coordination entries. Do not reuse a departmental channel. The mountain emoji and personal overrides do not establish appointments. The drawing scope never renames or applies rules to the shared EVENTS category. The bot does not create missing activity infrastructure. Archive review keeps achievement roles and history, changes only the selected work and coordination areas, and stops for shared role use. Other historical categories stay read-only pending identification.
 

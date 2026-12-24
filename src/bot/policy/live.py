@@ -9,6 +9,7 @@ import aiohttp
 import discord
 
 from bot.channels import fetch_channels
+from bot.config import load_settings
 from bot.policy.model import (
     ACCESS,
     EXPECTED,
@@ -22,6 +23,51 @@ from bot.policy.model import (
 )
 from bot.policy.plan import Step
 from bot.policy.rules import HR_TEAM, ROOM_RULES
+
+
+class RateLimitStop(Refused):
+    """A rejected request which did not change Discord."""
+
+
+async def guard_read(
+    session: aiohttp.ClientSession,
+    context: SimpleNamespace,
+    request: aiohttp.TraceRequestStartParams,
+) -> None:
+    """Only the bot identity and fixed guild inventory endpoints may be queried."""
+    url = request.url
+    path = url.path.split("/", 3)[-1]
+    if (
+        request.method != "GET"
+        or str(url.origin()) != "https://discord.com"
+        or path
+        not in {
+            "users/@me",
+            "oauth2/applications/@me",
+            f"guilds/{GUILD}",
+            f"guilds/{GUILD}/channels",
+            f"guilds/{GUILD}/members",
+        }
+    ):
+        raise Refused("طلب خارج نطاق القراءة.")
+
+
+async def read_only_snapshot() -> State:
+    """REST only. No gateway, startup hooks, plan storage or command registration."""
+    trace = aiohttp.TraceConfig()
+    trace.on_request_start.append(guard_read)
+    intents = discord.Intents.none()
+    intents.members = True
+    settings = load_settings()
+    async with discord.Client(intents=intents, http_trace=trace) as client:
+        await client.login(settings.token)
+        guild = await client.fetch_guild(int(GUILD), with_counts=True)
+        live = Live(client, guild)
+        first = await live.read(rest_only=True)
+        second = await live.read(rest_only=True)
+        if first != second:
+            raise Refused("تغيّرت الحالة بين القراءتين. أعد التدقيق.")
+        return second
 
 
 def prevent_duplicate_creation() -> aiohttp.TraceConfig:
@@ -52,7 +98,7 @@ class Live:
         self.client = client
         self.guild = guild
 
-    async def read(self) -> State:
+    async def read(self, *, rest_only: bool = False) -> State:
         if not self.client.intents.members:
             raise Refused("تعذر التحقق من العضويات. يلزم تفعيل Server Members Intent.")
         fresh = await self.client.fetch_guild(int(GUILD))
@@ -67,7 +113,10 @@ class Live:
             str(m.id): Person(tuple(sorted(map(str, m._roles))), m.bot, m.is_timed_out())
             for m in people
         }
-        if len(people) != len(members) or self.guild.member_count != len(members):
+        # A REST guild only exposes approximate counts. Never substitute that
+        # estimate for the gateway member count on an executable plan.
+        count = self.guild.approximate_member_count if rest_only else self.guild.member_count
+        if len(people) != len(members) or count != len(members):
             raise Refused("قائمة الأعضاء ناقصة أو تغيّرت. أعد التدقيق.")
         data = {}
         for c in channels:
@@ -83,15 +132,8 @@ class Live:
             )
         state = State(GUILD, str(fresh.owner_id), str(self.client.user.id), roles, members, data)
         state.validate()
-        # Independently check the model on fresh discord.py objects, never stale guild.me.
-        me = next(m for m in people if str(m.id) == state.bot)
-        for c in channels:
-            cid = str(c.id)
-            if cid in EXPECTED and isinstance(c, (discord.TextChannel, discord.VoiceChannel)):
-                raw = c.permissions_for(me)
-                expected = state.effective(data[cid], members[state.bot], state.bot)
-                if (raw.value & ACCESS if raw.view_channel else 0) != expected & ACCESS:
-                    raise Refused(f"تباين في حساب صلاحيات البوت | {cid}")
+        # Compare real role combinations and individual overrides to discord.py.
+        await asyncio.to_thread(check_permissions, state, people, channels)
         return state
 
     async def write(self, step: Step, reason: str) -> str | None:
@@ -136,15 +178,30 @@ class Live:
         return None
 
 
+def check_permissions(
+    state: State, people: list[discord.Member], channels: list[discord.abc.GuildChannel]
+) -> None:
+    for c in channels:
+        cid = str(c.id)
+        if cid not in EXPECTED or not isinstance(c, (discord.TextChannel, discord.VoiceChannel)):
+            continue
+        for member in people:
+            uid = str(member.id)
+            raw = c.permissions_for(member)
+            expected = state.effective(state.channels[cid], state.members[uid], uid)
+            if (raw.value & ACCESS if raw.view_channel else 0) != expected & ACCESS:
+                raise Refused(f"تباين في حساب الصلاحيات | {cid}")
+
+
 async def write_once(live: Live, step: Step, reason: str) -> str | None:
     # discord.py handles bucket/global retries. If a 429 escapes, wait and stop for revalidation.
     try:
         return await live.write(step, reason)
     except discord.RateLimited as exc:
         await asyncio.sleep(exc.retry_after)
-        raise Refused("حد الطلبات. توقفت الخطة للمراجعة.") from exc
+        raise RateLimitStop("حد الطلبات. توقفت الخطة للمراجعة.") from exc
     except discord.HTTPException as exc:
         if exc.status == 429:
             await asyncio.sleep(float(exc.response.headers.get("Retry-After", "0")))
-            raise Refused("حد الطلبات. توقفت الخطة للمراجعة.") from exc
+            raise RateLimitStop("حد الطلبات. توقفت الخطة للمراجعة.") from exc
         raise

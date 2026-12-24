@@ -17,7 +17,7 @@ from typing import Any
 
 from filelock import AsyncFileLock, Timeout
 
-from bot.policy.live import Live, write_once
+from bot.policy.live import Live, RateLimitStop, write_once
 from bot.policy.model import CORE, GUILD, HR, ROLES, TECH, Refused, State, digest
 from bot.policy.plan import Plan, Step, preflight, preview, transition
 from bot.policy.rules import ROOM_RULES
@@ -184,7 +184,11 @@ async def execute(
             raise Refused("تعذر التحقق من حساب التنفيذ.")
         if rollback:
             journal = await asyncio.to_thread(load, path)
-            if journal["expected"] != s.fingerprint() or journal["id"] != pid:
+            if (
+                journal.get("pending")
+                or journal["expected"] != s.fingerprint()
+                or journal["id"] != pid
+            ):
                 raise Refused("تعديل لاحق أو نتيجة معلقة. راجع النسخة الخاصة.")
             steps = undo_steps(journal, p)
             if not steps:
@@ -226,26 +230,31 @@ async def execute(
                     if not room:
                         raise Refused("معرّف الغرفة غير متاح.")
                     journal["room"] = room
+                    await asyncio.to_thread(persist, path, journal)
                 transition(s, t, room or "")
+                fresh = await live.read()
+                if fresh.fingerprint() != s.fingerprint():
+                    raise Refused("تغيّرت الحالة بعد الكتابة.")
                 journal[key] = index
                 journal["events"].append({"reason": reason, "at": time.time()})
                 journal["pending"] = None
                 journal["expected"] = s.fingerprint()
                 await asyncio.to_thread(persist, path, journal)
                 LOGGER.info("Confirmed %s", reason)
-                fresh = await live.read()
-                if fresh.fingerprint() != journal["expected"]:
-                    raise Refused("تغيّرت الحالة بعد الكتابة.")
                 s = fresh
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception("Stopped %s", reason)
+                if isinstance(exc, RateLimitStop):
+                    journal["pending"] = None
+                    await asyncio.to_thread(persist, path, journal)
                 status = "تعذر التحقق من النتيجة"
                 try:
                     actual = await live.read()
                     remaining = await asyncio.to_thread(preview, actual, p.name)
                     status = (
                         f"فروق {len(remaining.steps)} وموانع {len(remaining.blockers)}"
-                        if actual.fingerprint() == journal["expected"]
+                        if not journal.get("pending")
+                        and actual.fingerprint() == journal["expected"]
                         else "اختلاف أو نتيجة مجهولة. يلزم تدخل يدوي"
                     )
                 except Exception:

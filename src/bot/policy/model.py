@@ -38,6 +38,15 @@ def bits(*names: str) -> int:
     return discord.Permissions(**dict.fromkeys(names, True)).value
 
 
+def flags(mask: int) -> str:
+    names = [
+        ("view_channel" if k == "read_messages" else k) for k, b in discord.Permissions(mask) if b
+    ]
+    if unknown := mask & ~discord.Permissions.all().value:
+        names.append(f"unknown({unknown})")
+    return ", ".join(names) or "—"
+
+
 VIEW = bits("view_channel")
 HISTORY = bits("read_message_history")
 SEND = bits("send_messages")

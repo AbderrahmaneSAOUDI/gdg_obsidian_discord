@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import unittest
 from copy import deepcopy
@@ -677,3 +678,269 @@ def test_new_delegation_config_and_no_token_repr() -> None:
         os.environ["DELEGATED_PRESIDENT_ID"] = "106"
         settings = load_settings(load_env_file=False)
         assert settings.president_id == 106 and "dummy-private" not in repr(settings)
+
+
+def test_keep_live_poll_and_question_thread_rights() -> None:
+    s = example()
+    member = ROLES["MEMBER"]
+    before = {}
+    for suffix in ("polls", "question"):
+        cid = find(CATEGORIES["GENERAL"], suffix)
+        s.channels[cid].rules[member] = (
+            READ | THREAD | bits("create_public_threads"),
+            SEND | bits("send_voice_messages"),
+        )
+        before[cid] = s.for_role(s.channels[cid], member)
+    end = simulated(s, "community")
+    for cid, expected in before.items():
+        for name in ("MEMBER", "ALUMNI"):
+            perms = end.for_role(end.channels[cid], ROLES[name])
+            assert perms & WRITE == expected & WRITE
+            assert perms & THREAD and not perms & SEND
+        assert not end.for_role(end.channels[cid], GUILD) & VIEW
+
+
+def test_governance_preserves_existing_publishers_and_thread_replies() -> None:
+    s = example()
+    cid = find(HR_TEAM, "admin・hr")
+    s.channels[cid].rules[ROLES[CORE]] = (VIEW, SEND)
+    before = s.effective(s.channels[cid], s.members[STAFF], STAFF)
+    end = simulated(s, "governance")
+    after = end.effective(end.channels[cid], end.members[STAFF], STAFF)
+    assert before & WRITE == after & WRITE
+    assert after & THREAD and not after & SEND
+    assert not end.for_role(end.channels[cid], ROLES[HR]) & WRITE
+
+
+def test_equal_counts_disclose_history_transfer_and_category_sync() -> None:
+    from bot.policy.plan import Plan, impact
+
+    s = example()
+    cid = find(CATEGORIES["RELATIONS TEAM"], "chat")
+    s.channels[cid].rules["u:" + HUMAN] = (READ, 0)
+    end = deepcopy(s)
+    end.channels[cid].rules["u:" + STAFF] = end.channels[cid].rules.pop("u:" + HUMAN)
+    p = Plan("pilot", s.fingerprint(), [])
+    impact(s, end, cid, p)
+    assert "سجل قديم متاح لـ 1 جدد، فقده 1" in p.impact[0]
+    assert "(+1 / -1)" in p.impact[0]
+
+
+def test_bin_does_not_clean_unrelated_grants() -> None:
+    s = example()
+    cid = find(BIN, "montage")
+    s.channels[cid].rules[ROLES["Dev"]] = (VIEW, 0)
+    p = preview(s, "bin")
+    assert p.blockers
+    assert all(t.target != ROLES["Dev"] for t in p.steps)
+
+
+def test_activity_cannot_bind_department_or_shared_role() -> None:
+    from bot.policy.model import MAP
+
+    s = example()
+    for override in ({"manager": "Dev"}, {"coordination": [find(MANAGERS, "relations")]}):
+        with patch.dict(MAP["activities"]["polygon"], override):
+            for scope in ("polygon", "archive-polygon"):
+                result = preview(s, scope)
+                assert result.blockers and not result.steps
+
+
+def test_dry_run_defaults_and_explicit_flag() -> None:
+    with patch.dict(os.environ, {"DISCORD_TOKEN": "test"}, clear=True):
+        for value in ("", "true", "   "):
+            os.environ["POLICY_DRY_RUN"] = value
+            assert load_settings(load_env_file=False).dry_run
+        os.environ["POLICY_DRY_RUN"] = "no"
+        with pytest.raises(ValueError):
+            load_settings(load_env_file=False)
+        os.environ["POLICY_DRY_RUN"] = "false"
+        assert not load_settings(load_env_file=False).dry_run
+
+
+class PreviewSafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_read_guard_rejects_other_routes(self) -> None:
+        from types import SimpleNamespace
+
+        from yarl import URL
+
+        from bot.policy.live import guard_read
+
+        url = URL(f"https://discord.com/api/v10/guilds/{GUILD}/channels")
+        await guard_read(None, None, SimpleNamespace(method="GET", url=url))
+        for method, target in (
+            ("POST", url),
+            ("DELETE", url),
+            ("PATCH", url),
+            ("PUT", url),
+            ("GET", url.with_host("example.com")),
+            ("GET", url / "messages"),
+            ("GET", URL("https://discord.com/api/v10/guilds/123")),
+        ):
+            with pytest.raises(Refused):
+                await guard_read(None, None, SimpleNamespace(method=method, url=target))
+
+    async def test_rest_preview_stops_if_two_snapshots_differ(self) -> None:
+        from bot.policy.live import read_only_snapshot
+
+        s = example()
+        changed = deepcopy(s)
+        changed.members[HUMAN] = person("Dev")
+        with (
+            patch("bot.policy.live.load_settings", return_value=Settings("dummy")),
+            patch("bot.policy.live.discord.Client") as client,
+            patch("bot.policy.live.Live") as live,
+        ):
+            bot = client.return_value.__aenter__.return_value
+            live.return_value.read = AsyncMock(side_effect=[s, changed])
+            with pytest.raises(Refused):
+                await read_only_snapshot()
+            bot.connect.assert_not_awaited()
+            live.return_value.write.assert_not_called()
+
+    async def test_default_mode_no_registration_approval_membership_join_or_execution(self) -> None:
+        from bot.__main__ import build_bot, register
+
+        settings = Settings("dummy", enable_policy=True, enable_new_role=True)
+        group = Management(settings)
+        bot = build_bot(settings)
+        with (
+            patch("bot.__main__.change") as join,
+            patch.object(bot, "login") as login,
+            patch("bot.policy.commands.execute") as execute_plan,
+            patch("bot.policy.commands.approve") as approve_plan,
+            patch("bot.policy.commands.change") as membership,
+        ):
+            with pytest.raises(ValueError):
+                await register(bot)
+            await bot.on_member_join(MagicMock(bot=False))
+            for rollback in (False, True):
+                with pytest.raises(Refused):
+                    await group.run_plan(MagicMock(), "a" * 32, rollback)
+            with pytest.raises(Refused):
+                await group.record_approval(MagicMock(), "a" * 32, HR)
+            with pytest.raises(Refused):
+                await group.membership.callback(group, MagicMock(), MagicMock(), "verify", True)
+            for action in (join, login, execute_plan, approve_plan, membership):
+                action.assert_not_awaited()
+
+    async def test_access_button_and_private_preview_no_plan_saved(self) -> None:
+        from bot.__main__ import build_bot
+        from bot.views import AccessMenu, ControlPanel
+
+        settings = Settings("dummy", enable_policy=True)
+        bot = build_bot(settings)
+        await bot.setup_hook()
+        panel = next(v for v in bot.persistent_views if isinstance(v, ControlPanel))
+        assert panel.timeout is None and panel.is_persistent()
+        button = next(b for b in panel.children if b.custom_id == "gdg:control:access")
+        i = MagicMock(spec=discord.Interaction)
+        i.guild = MagicMock(spec=discord.Guild)
+        i.guild.id = int(GUILD)
+        i.user = MagicMock(spec=discord.Member)
+        i.user.id = int(OWNER)
+        i.user._roles = []
+        i.guild.fetch_member.return_value = i.user
+        i.user.guild_permissions = discord.Permissions.none()
+        i.client = bot
+        i.filesize_limit = 10**6
+        i.response.is_done.return_value = False
+        i.response.send_message = AsyncMock()
+        i.response.defer = AsyncMock()
+        i.followup.send = AsyncMock()
+        await button.callback(i)
+        assert i.response.send_message.await_args.kwargs["ephemeral"]
+        assert "view" not in i.response.send_message.await_args.kwargs
+        i.user.guild_permissions = discord.Permissions.all()
+        await button.callback(i)
+        menu = i.response.send_message.await_args.kwargs["view"]
+        assert isinstance(menu, AccessMenu)
+        assert len(menu.children) == 3
+        menu.scope._values = ["pilot"]
+        live = FakeLive(example())
+        with (
+            patch("bot.policy.commands.Live", return_value=live),
+            patch("bot.policy.commands.save") as save_plan,
+        ):
+            await menu.scope.callback(i)
+            assert i.followup.send.await_args.kwargs["ephemeral"]
+            assert "file" in i.followup.send.await_args.kwargs
+            assert not live.writes
+            save_plan.assert_not_called()
+        i.user.guild_permissions = discord.Permissions.none()
+        assert not await menu.interaction_check(i)
+
+    async def test_uncertain_write_cannot_be_replayed_or_rolled_back(self) -> None:
+        s = example()
+        live = FakeLive(s)
+        with TemporaryDirectory() as home:
+            root = Path(home)
+            pid = save(root, s, preview(s, "pilot"), OWNER)
+            with (
+                patch.object(live, "write", side_effect=[None]),
+                self.assertLogs("bot.policy.execution", level="ERROR"),
+            ):
+                result = await execute(root, live, pid, OWNER, None)
+            assert "توقفت" in result
+            log = load(root / f"{pid}.progress.json")
+            assert log["done"] == 0 and log["pending"]
+            for rollback in (True, False):
+                with pytest.raises(Refused):
+                    await execute(root, live, pid, OWNER, None, rollback=rollback)
+            assert not live.writes
+
+    async def test_membership_modal_requires_staff_and_hr_again_at_submission(self) -> None:
+        from bot.views.access import AccessMenu, MembershipModal
+
+        group = Management(Settings("dummy", enable_policy=True, dry_run=False))
+        menu = AccessMenu(group)
+        i = MagicMock(spec=discord.Interaction)
+        i.guild = MagicMock(spec=discord.Guild, id=int(GUILD))
+        i.user = MagicMock(spec=discord.Member)
+        i.user.id = int(STAFF)
+        i.user._roles = [int(ROLES[HR])]
+        i.user.guild_permissions = discord.Permissions(manage_guild=True)
+        i.response.send_modal = AsyncMock()
+        i.response.defer = AsyncMock()
+        i.guild.fetch_member.return_value = i.user
+        await menu.membership(i)
+        modal = i.response.send_modal.await_args.args[0]
+        assert isinstance(modal, MembershipModal)
+        assert len(modal.to_dict()["components"]) == 5
+        modal.member._values = [MagicMock(id=int(HUMAN))]
+        modal.action._values = ["verify"]
+        i.user._roles = []
+        with patch("bot.policy.commands.change") as update, pytest.raises(Refused):
+            await modal.on_submit(i)
+        update.assert_not_awaited()
+
+    async def test_live_command_review_unknown_inventory_does_not_fall_back(self) -> None:
+        from bot.policy.__main__ import main
+
+        with (
+            TemporaryDirectory() as folder,
+            patch("bot.policy.live.read_only_snapshot", side_effect=Refused("unknown")),
+            patch("bot.policy.__main__.read_inventory", return_value=example()),
+            patch(
+                "sys.argv",
+                ["bot.policy", "--live", "inventory.xlsx", "--private-report", folder + "/p"],
+            ),
+            patch("sys.stderr"),
+            pytest.raises(SystemExit),
+        ):
+            await asyncio.to_thread(main)
+
+
+def test_private_report_preserves_state_and_excludes_unmapped_ticket_names() -> None:
+    from bot.policy.__main__ import private_report
+
+    s = example()
+    s.channels["700"] = Channel("sensitive-title", "text", TICKETS, {GUILD: (0, VIEW)})
+    del s.channels[find(CATEGORIES["DEV TEAM"], "room")]
+    original = s.fingerprint()
+    data = private_report(s)
+    assert "pilot | يحتاج تعديلًا" in data
+    assert "remaining | تعذر التحقق" in data
+    assert "sensitive-title" not in data
+    assert "إعادة المعاينة بعد المحاكاة | فروق 0" in data
+    assert original == s.fingerprint()

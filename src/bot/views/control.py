@@ -16,6 +16,8 @@ from bot.checks import can_manage, require_staff
 from bot.config import DEPARTMENTS, Settings
 from bot.inventory import export_inventory
 from bot.policy.model import GUILD, ROLES, TECH
+from bot.views.access import AccessMenu
+from bot.views.clear_messages import CLEAR_BUTTON_CUSTOM_ID, MemberSelectView
 from bot.workspaces import Preset, Problem, Request, category_for, preview, role
 
 LOGGER = logging.getLogger(__name__)
@@ -67,6 +69,12 @@ class Menu(ui.View):
             return True
         if not await require_staff(i, self.settings.staff_role_ids):
             return False
+        if (
+            self.settings.enable_policy
+            and i.data
+            and i.data.get("custom_id") == "gdg:control:access"
+        ):
+            return True
         if any(str(r.id) == ROLES[TECH] for r in i.user.roles):
             await reply(i, "Private reports are restricted.")
             return False
@@ -182,6 +190,35 @@ class ControlPanel(Menu):
 
         self.button("Export server", self.export, "gdg:control:export")
 
+        clear_btn: ui.Button[ControlPanel] = ui.Button(
+            label="Clear user messages",
+            style=discord.ButtonStyle.danger,
+            custom_id=CLEAR_BUTTON_CUSTOM_ID,
+        )
+        clear_btn.callback = self.clear_messages
+        self.add_item(clear_btn)
+
+        if settings.enable_policy:
+            self.button("مراجعة الوصول", self.access, "gdg:control:access")
+
+    async def clear_messages(self, i: Interaction) -> None:
+        if not await self.interaction_check(i):
+            return
+        await reply(
+            i,
+            "Choose the member whose messages you want to scan and clear.",
+            MemberSelectView(self.settings),
+        )
+
+    async def access(self, i: Interaction) -> None:
+        if not self.settings.enable_policy or not await require_staff(
+            i, self.settings.staff_role_ids
+        ):
+            return
+        group = i.client.tree.get_command("gdg", guild=i.guild)
+        label = "معاينة فقط" if self.settings.dry_run else "راجع فرق الخطة قبل اعتمادها"
+        await reply(i, label + " · تتطلب صيانة مسؤول ديسكورد اعتماد IR-HR.", AccessMenu(group))
+
     async def export(self, i: Interaction) -> None:
         if not await self.interaction_check(i):
             return
@@ -226,6 +263,8 @@ class ControlPanel(Menu):
         types = [discord.ChannelType.category]
         if action == "permissions":
             types.extend([discord.ChannelType.text, discord.ChannelType.voice])
+        if action == "permissions" and self.settings.enable_policy:
+            menu.button("مراجعة الوصول", self.access)
         select = ui.ChannelSelect(channel_types=types)
 
         async def pick(event: Interaction) -> None:

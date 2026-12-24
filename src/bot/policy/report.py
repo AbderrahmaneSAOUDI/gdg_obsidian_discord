@@ -1,16 +1,7 @@
 from __future__ import annotations
 
-import discord
-
-from bot.policy.model import ADMIN, EXCESS, EXPECTED, GUILD, ROLES, ROOM, TECH, VIEW, State
+from bot.policy.model import ADMIN, EXCESS, EXPECTED, GUILD, ROLES, ROOM, TECH, VIEW, State, flags
 from bot.policy.plan import Plan, Step
-
-
-def flags(mask: int) -> str:
-    names = [
-        ("view_channel" if k == "read_messages" else k) for k, b in discord.Permissions(mask) if b
-    ]
-    return ", ".join(names) or "—"
 
 
 def describe(s: State, t: Step) -> str:
@@ -22,7 +13,8 @@ def describe(s: State, t: Step) -> str:
     if t.kind == "rename":
         return f"{header} | {t.before} → {t.after}"
     if t.kind == "role":
-        return f"{header} | {target} {t.target} | إزالة {flags(t.before & ~t.after)}"
+        removed = flags(t.before & ~t.after)
+        return f"{header} | {target} {t.target} | إزالة {removed} | {t.before} → {t.after}"
     a, d = t.before or (0, 0)
     x, y = t.after or (0, 0)
     changes = []
@@ -40,6 +32,12 @@ def describe(s: State, t: Step) -> str:
 
 def report(s: State, p: Plan) -> str:
     status = "تعذر التحقق" if p.blockers else "يحتاج تعديلًا" if p.steps else "مطابق"
+    if (
+        p.name in ("5arja", "drawing", "archive-5arja", "archive-drawing")
+        and p.blockers
+        and any("تأكيد الحالة" in reason for reason in p.blockers)
+    ):
+        status = "يحتاج قرارًا"
     lines = [
         f"{p.name} | {status} | {len(p.steps)} خطوة",
         f"{GUILD} | {s.bot or 'محاكاة دون بوت'} | {p.base}",
@@ -56,6 +54,8 @@ def report(s: State, p: Plan) -> str:
     lines.append(
         "تجاوز إداري | " + ", ".join(i for i, r in s.roles.items() if r.permissions & ADMIN)
     )
+    if p.blockers:
+        lines.append("النطاق موقوف. أي فروق معروضة أدناه للمراجعة فقط.")
     lines.extend(f"موقوف | {b}" for b in p.blockers)
     lines.extend(p.notes)
     lines.extend(f"{i}. {describe(s, t)}" for i, t in enumerate(p.steps, 1))
@@ -73,7 +73,11 @@ def map_audit(s: State) -> str:
         c = s.channels.get(cid)
         if not c or (c.name, c.kind, c.parent) != (expected.name, expected.kind, expected.parent):
             lines.append(f"تعذر التحقق | {expected.name} {cid}")
+    if len(lines) == 1:
+        lines.append(f"مطابق | {len(ROLES)} رتبة و{len(EXPECTED)} عنصرًا في الخريطة")
     for cid, c in s.channels.items():
+        if c.kind.startswith("Unknown"):
+            lines.append(f"تعذر التحقق | نوع غير مدعوم {c.kind} {cid} دون تعديل")
         if c.kind == "category" and cid not in EXPECTED:
             ids = [cid, *[k for k, v in s.channels.items() if v.parent == cid]]
             count = sum(

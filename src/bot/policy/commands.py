@@ -55,6 +55,10 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
         super().__init__()
         self.settings = settings
 
+    def require_writes(self) -> None:
+        if self.settings.dry_run or not self.settings.enable_policy:
+            raise Refused("وضع المعاينة فقط. التعديلات والاعتمادات معطلة.")
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if (
             not interaction.guild
@@ -106,7 +110,7 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
             raise Refused("حساب غير مخوّل.")
         if technical and (pid or not scope):
             raise Refused("التقارير الخاصة غير متاحة لمسؤول ديسكورد.")
-        header = "معاينة خاصة فقط"
+        header = "معاينة خاصة فقط. لا تنفيذ ولا اعتماد."
         if pid:
             record = await asyncio.to_thread(lookup, root, pid)
             scope = record["plan"]["name"]
@@ -127,7 +131,7 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
             ]
         ):
             p = await asyncio.to_thread(preview, s, name, maintenance or technical)
-            if scope and not pid and p.steps and not p.blockers:
+            if scope and not pid and p.steps and not p.blockers and not self.settings.dry_run:
                 plan_id = await asyncio.to_thread(save, root, s, p, actor)
                 header = f"معاينة صالحة 15 دقيقة | `{plan_id}` | موافقات {p.approvals}"
             if not technical:
@@ -136,7 +140,7 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
         if not can_manage(member, self.settings.staff_role_ids):
             raise Refused("تغيرت الصلاحيات.")
         if technical:
-            await i.followup.send(header + " | يتطلب طلب الصيانة موافقة IR-HR.", ephemeral=True)
+            await i.followup.send(header + " | تتطلب الصيانة موافقة IR-HR.", ephemeral=True)
             return
         if int(ROLES[TECH]) in member._roles:
             raise Refused("التقارير الخاصة غير متاحة.")
@@ -173,6 +177,12 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
     async def record(
         self, interaction: discord.Interaction, plan_id: str, role: Literal["IR-HR", "CORE"]
     ) -> None:
+        await self.record_approval(interaction, plan_id, role)
+
+    async def record_approval(
+        self, interaction: discord.Interaction, plan_id: str, role: str
+    ) -> None:
+        self.require_writes()
         await approve(
             private_dir(),
             Live(interaction.client, interaction.guild),
@@ -183,6 +193,7 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
         await interaction.followup.send("سُجلت الموافقة.", ephemeral=True)
 
     async def run_plan(self, i: discord.Interaction, pid: str, rollback: bool) -> None:
+        self.require_writes()
         result = await execute(
             private_dir(),
             Live(i.client, i.guild),
@@ -215,12 +226,25 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
         ticket: str | None = None,
         previous: str | None = None,
     ) -> None:
+        await self.manage_member(interaction, member.id, action, confirmed, team, ticket, previous)
+
+    async def manage_member(
+        self,
+        interaction: discord.Interaction,
+        member_id: int,
+        action: str,
+        confirmed: bool,
+        team: str | None,
+        ticket: str | None,
+        previous: str | None,
+    ) -> None:
+        self.require_writes()
         if not confirmed or int(ROLES[HR]) not in interaction.user._roles:
             raise Refused("يلزم تأكيد الموارد البشرية.")
         message = await change(
             Live(interaction.client, interaction.guild),
             str(interaction.user.id),
-            str(member.id),
+            str(member_id),
             action,
             team,
             ticket,
