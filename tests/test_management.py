@@ -93,10 +93,20 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
             for item in view.children:
                 self.assertIn(item.custom_id, ids)
                 self.assertLessEqual(len(item.custom_id), 100)
-        self.assertIn("gdg:control:permissions", ids)
+        for action in ("departments", "categories", "channels", "permissions"):
+            self.assertNotIn(f"gdg:control:{action}", ids)
         self.assertIn("gdg:directory:dev", ids)
         panel = ControlPanel(self.settings)
         self.assertFalse(await panel.interaction_check(self.i))
+
+    async def test_department_button_disabled_policy_is_private_and_read_only(self) -> None:
+        self.i.user.roles = [self.roles[4]]
+        panel = ControlPanel(self.settings)
+        button = next(item for item in panel.children if item.custom_id == "gdg:departments:update")
+        await button.callback(self.i)
+        self.assertIn("معطلة", self.i.response.send_message.await_args.args[0])
+        self.assertTrue(self.i.response.send_message.await_args.kwargs["ephemeral"])
+        self.guild.fetch_channels.assert_not_called()
         self.assertTrue(self.i.response.send_message.await_args.kwargs["ephemeral"])
         self.i.user.roles = [self.roles[4]]
         self.assertTrue(await panel.interaction_check(self.i))
@@ -187,8 +197,7 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
         self.guild.categories = []
         panel = ControlPanel(self.settings)
         self.assertTrue(await panel.interaction_check(self.i))
-        await panel.children[0].callback(self.i)
-        directory = self.i.response.send_message.await_args.kwargs["view"]
+        directory = Directory(self.settings, staff=True)
         self.assertTrue(await directory.interaction_check(self.i))
         await directory.children[-1].callback(self.i)
         menu = self.i.response.send_message.await_args.kwargs["view"]

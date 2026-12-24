@@ -149,14 +149,14 @@ class HiBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(bot, "tree"))
         self.assertFalse(hasattr(bot, "process_commands"))
 
-    async def test_ready_and_setup_are_read_only(self) -> None:
+    async def test_ready_and_setup_are_read_only_without_welcome_channel(self) -> None:
         bot = build_bot(
             Settings(
                 "dummy",
                 enable_policy=True,
                 staff_channel_id=12,
                 directory_channel_id=13,
-                welcome_channel_id=14,
+                welcome_channel_id=None,
             )
         )
         with patch.object(bot, "http") as http:
@@ -173,6 +173,38 @@ class HiBotTests(unittest.IsolatedAsyncioTestCase):
             {c.name for c in group.commands},
             {"audit", "plan", "apply", "verify", "approve", "rollback", "membership"},
         )
+
+    async def test_on_ready_posts_control_panel_once_to_welcome_channel(self) -> None:
+        from bot.views import ControlPanel
+
+        bot = build_bot(Settings("dummy", welcome_channel_id=14))
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.guild = MagicMock(spec=discord.Guild)
+        channel.guild.id = int(GUILD)
+        channel.send = AsyncMock()
+
+        with patch.object(bot, "get_channel", return_value=channel):
+            await bot.on_ready()
+            await bot.on_ready()
+
+        channel.send.assert_awaited_once()
+        kwargs = channel.send.await_args.kwargs
+        self.assertIsInstance(kwargs["view"], ControlPanel)
+
+    async def test_on_ready_rejects_welcome_channel_in_other_guild(self) -> None:
+        bot = build_bot(Settings("dummy", welcome_channel_id=14))
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.guild = MagicMock(spec=discord.Guild)
+        channel.guild.id = 999
+        channel.send = AsyncMock()
+
+        with (
+            patch.object(bot, "get_channel", return_value=channel),
+            self.assertLogs("gdg_bot", level="WARNING"),
+        ):
+            await bot.on_ready()
+
+        channel.send.assert_not_awaited()
 
     def test_reject_other_guild(self) -> None:
         with (

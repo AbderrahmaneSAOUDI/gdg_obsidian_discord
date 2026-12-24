@@ -9,6 +9,12 @@ def describe(s: State, t: Step) -> str:
     target = s.roles[t.target].name if t.target in s.roles else "استثناء"
     header = f"{label} ({t.cid}) | {t.reason}"
     if t.kind == "create":
+        if t.target:
+            spec = t.after
+            return (
+                f"{header} | {spec['name']} ({spec['kind']}, أب {spec['parent']}) "
+                f"| مفتاح {t.target} | صلاحيات مغلقة منذ الإنشاء {spec['rules']}"
+            )
         return f"{header} | {ROOM} | منع الجميع والسماح لـ IR-HR وDiscord فقط {t.after}"
     if t.kind == "rename":
         return f"{header} | {t.before} → {t.after}"

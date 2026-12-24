@@ -14,7 +14,7 @@ from discord import ui
 
 from bot.checks import can_manage, require_staff
 from bot.config import DEPARTMENTS, Settings
-from bot.inventory import export_inventory
+from bot.inventory import export_inventory, save_inventory
 from bot.policy.model import GUILD, ROLES, TECH
 from bot.views.access import AccessMenu
 from bot.views.clear_messages import CLEAR_BUTTON_CUSTOM_ID, MemberSelectView
@@ -24,6 +24,7 @@ LOGGER = logging.getLogger(__name__)
 type Interaction = discord.Interaction
 type Handler = Callable[[Interaction], Coroutine[Any, Any, None]]
 EXPORT_LOCK = asyncio.Lock()
+EXPORT_TIMEOUT_SECONDS = 720
 NO_PINGS = discord.AllowedMentions.none()
 
 
@@ -37,7 +38,7 @@ async def reply(i: Interaction, text: str, view: ui.View | None = None) -> None:
 
 async def error_reply(i: Interaction, exc: Exception) -> None:
     if isinstance(exc, discord.InteractionResponded) or (
-        isinstance(exc, discord.HTTPException) and exc.code in {10062, 40060}
+        isinstance(exc, discord.HTTPException) and exc.code in {10062, 40060, 50027}
     ):
         # A lost acknowledgement race cannot be retried, even if is_done() is false.
         LOGGER.warning("Interaction expired or already acknowledged. Check for duplicate bots.")
@@ -185,9 +186,13 @@ class NameModal(ui.Modal):
 class ControlPanel(Menu):
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings, persistent=True)
-        for action in ("departments", "categories", "channels", "permissions"):
-            self.button(action.title(), partial(self.open, action=action), f"gdg:control:{action}")
+        from bot.views.departments import open_departments
 
+        update = ui.Button(
+            label="Update Departments", emoji="🔄", custom_id="gdg:departments:update"
+        )
+        update.callback = partial(open_departments, settings=settings)
+        self.add_item(update)
         self.button("Export server", self.export, "gdg:control:export")
 
         clear_btn: ui.Button[ControlPanel] = ui.Button(
@@ -227,30 +232,42 @@ class ControlPanel(Menu):
             return
         async with EXPORT_LOCK:
             await i.response.defer(ephemeral=True, thinking=True)
-            LOGGER.info("Building server inventory...")
-            data, status = await export_inventory(i.guild, self.settings.enable_member_export)
-            if len(data) > i.filesize_limit:
-                await reply(
-                    i, "Workbook exceeds Discord's upload limit. Try a structure-only export."
+            LOGGER.info("[EXPORT] Starting inventory (guild %s, staff %s)", i.guild.id, i.user.id)
+            try:
+                data, status = await asyncio.wait_for(
+                    export_inventory(i.guild, self.settings.enable_member_export),
+                    timeout=EXPORT_TIMEOUT_SECONDS,
                 )
+            except TimeoutError:
+                LOGGER.error("[EXPORT] Inventory timed out (guild %s)", i.guild.id)
+                await reply(i, "Export timed out. Check the bot logs and try again.")
                 return
             # Recheck staff membership after the potentially long roster fetch.
+            LOGGER.info("[EXPORT] Checking staff access before delivery")
             member = await i.guild.fetch_member(i.user.id)
             if not can_manage(member, self.settings.staff_role_ids) or any(
                 str(r.id) == ROLES[TECH] for r in member.roles
             ):
                 await reply(i, "Staff access is required to download this export.")
                 return
+            saved = await asyncio.to_thread(save_inventory, data, i.guild.id)
+            LOGGER.info("[EXPORT] Saved workbook to %s", saved)
+            if len(data) > i.filesize_limit:
+                await reply(
+                    i, "Workbook saved in server_exports, but exceeds Discord's upload limit."
+                )
+                return
             with closing(
                 discord.File(io.BytesIO(data), filename=f"gdg-{i.guild.id}.xlsx")
             ) as attachment:
+                LOGGER.info("[EXPORT] Uploading workbook")
                 await i.followup.send(
-                    f"Private server inventory. {status}",
+                    f"Private server inventory saved in server_exports. {status}",
                     file=attachment,
                     ephemeral=True,
                     allowed_mentions=NO_PINGS,
                 )
-            LOGGER.info("Inventory delivered for guild %s to staff %s", i.guild.id, i.user.id)
+            LOGGER.info("[EXPORT] Delivered inventory (guild %s, staff %s)", i.guild.id, i.user.id)
 
     async def open(self, i: Interaction, *, action: str) -> None:
         if action == "departments":

@@ -5,9 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bot.config import DEPARTMENTS
+from bot.departments import (
+    DEPARTMENT_MAP,
+    DEPARTMENT_UPDATE_SCOPES,
+    audit_department,
+    create_kind,
+    create_target_key,
+)
 from bot.policy.model import (
+    ADMIN,
     CATEGORIES,
     CORE,
+    EXCESS,
     EXPECTED,
     GUILD,
     HR,
@@ -28,6 +37,7 @@ from bot.policy.model import (
     Person,
     Refused,
     State,
+    bits,
     children,
 )
 
@@ -52,6 +62,15 @@ DISCUSSION: Pair = (READ | SEND | THREAD, 0)
 READER: Pair = (READ, WRITE)
 SPEAKER: Pair = (READ | VOICE, 0)
 OBSERVER: Pair = (READ, WRITE | VOICE | STREAM)
+EMBED_ATTACH = bits("embed_links", "attach_files")
+PUBLIC_THREAD = bits("create_public_threads")
+PRIVATE_THREAD = bits("create_private_threads")
+VOICE_MSG = bits("send_voice_messages")
+WORK_TEXT: Pair = (READ | SEND | REACT | PUBLIC_THREAD | THREAD, 0)
+RESOURCES_TEXT: Pair = (READ | SEND | EMBED_ATTACH | REACT | PUBLIC_THREAD | THREAD, 0)
+VOICE_WORK: Pair = (READ | VOICE | SEND | REACT, 0)
+CATEGORY_WORK: Pair = (READ | SEND | REACT | PUBLIC_THREAD | THREAD | VOICE, 0)
+ANN_THREAD_DENY = PUBLIC_THREAD | PRIVATE_THREAD | THREAD
 MANAGERS = CATEGORIES["MANAGERS"]
 HR_TEAM = CATEGORIES["HR TEAM"]
 POLYGON = CATEGORIES["THEE POLYGON"]
@@ -68,6 +87,7 @@ class Policy:
     public: bool = False
     archive: bool = False
     clear: tuple[str, ...] = ()
+    keep_denies: int = 0
 
     def expected(self, member: Person) -> Pair:
         required = denied = 0
@@ -78,10 +98,20 @@ class Policy:
         if not required and not self.public:
             return 0, VIEW
         if required & SEND:
-            denied &= ~WRITE
+            denied &= ~(WRITE & ~self.keep_denies)
         if required & VOICE:
-            denied &= ~(STREAM | WRITE)
+            denied &= ~((STREAM | WRITE) & ~self.keep_denies)
         return required, denied & ~required
+
+
+@dataclass(frozen=True)
+class CreateSpec:
+    key: str
+    name: str
+    kind: str
+    parent: str
+    policy: Policy
+    reason: str
 
 
 @dataclass
@@ -91,39 +121,204 @@ class Scope:
     blockers: list[str] = field(default_factory=list)
     approvals: set[str] = field(default_factory=set)
     rename: str | None = None
+    renames: dict[str, tuple[str, str]] = field(default_factory=dict)
     create: bool = False
+    creates: list[CreateSpec] = field(default_factory=list)
     check_roles: set[str] = field(default_factory=set)
+    department_mode: bool = False
+
+
+def _announcement_policy(*, lead: str, advisor: str, team: str, allow_reactions: bool) -> Policy:
+    lead_allow = READ | SEND | EMBED_ATTACH | (REACT if allow_reactions else 0)
+    lead_deny = ANN_THREAD_DENY | (0 if allow_reactions else REACT)
+    reader_allow = READ | (REACT if allow_reactions else 0)
+    reader_deny = WRITE | (0 if allow_reactions else REACT)
+    tech_deny = WRITE | (0 if allow_reactions else REACT)
+    return Policy(
+        "النشر للمسؤول فقط ومنع المواضيع للجميع",
+        {
+            lead: (lead_allow, lead_deny),
+            advisor: (reader_allow, reader_deny),
+            team: (reader_allow, reader_deny),
+            TECH: (READ, tech_deny),
+        },
+        keep_denies=ANN_THREAD_DENY | (0 if allow_reactions else REACT),
+    )
+
+
+def _policy_for_department_key(
+    team: str, key: str, *, allow_announcement_reactions: bool
+) -> Policy:
+    lead = f"{team} Co-Manager"
+    advisor = f"{'Logistic' if team == 'Logistics' else team} Advisor"
+    clear = ("Logistics",) if team == "Relations" else ()
+    if key == "advisor_room":
+        return Policy(
+            "خصوصية غرفة المستشار والمسؤول", {lead: VOICE_WORK, advisor: VOICE_WORK}, clear=clear
+        )
+    if key == "advisor":
+        return Policy(
+            "خصوصية قناة المستشار والمسؤول", {lead: WORK_TEXT, advisor: WORK_TEXT}, clear=clear
+        )
+    if key == "announcements":
+        base = _announcement_policy(
+            lead=lead, advisor=advisor, team=team, allow_reactions=allow_announcement_reactions
+        )
+        return Policy(base.reason, base.grants, clear=clear, keep_denies=base.keep_denies)
+    if key == "resources":
+        return Policy(
+            "موارد القسم والملفات والروابط",
+            {lead: RESOURCES_TEXT, advisor: RESOURCES_TEXT, team: RESOURCES_TEXT, TECH: READER},
+            clear=clear,
+        )
+    if key == "room":
+        return Policy(
+            "غرفة صوتية لأعضاء القسم",
+            {lead: VOICE_WORK, advisor: VOICE_WORK, team: VOICE_WORK, TECH: OBSERVER},
+            clear=clear,
+        )
+    if key == "category":
+        return Policy(
+            "عمل القسم وسجل المحادثة",
+            {lead: CATEGORY_WORK, advisor: CATEGORY_WORK, team: CATEGORY_WORK, TECH: OBSERVER},
+            clear=clear,
+        )
+    return Policy(
+        "عمل القسم وسجل المحادثة",
+        {lead: WORK_TEXT, advisor: WORK_TEXT, team: WORK_TEXT, TECH: READER},
+        clear=clear,
+    )
+
+
+def _note_managers_read_only(s: State, scope: Scope, teams: tuple[str, ...]) -> None:
+    for team in teams:
+        info = DEPARTMENT_MAP["departments"][team]
+        mgr_cid = info["managers_channel_read_only_check"]
+        ch = s.channels.get(mgr_cid)
+        if ch is None or ch.parent != MANAGERS:
+            scope.notes.append(
+                f"فحص MANAGERS للقراءة فقط ({team}) | غير موجودة أو أب مختلف: {mgr_cid}"
+            )
+            continue
+        issues = []
+        core_perm = s.for_role(ch, ROLES[CORE]) if ROLES[CORE] in s.roles else 0
+        if core_perm & (READ | SEND) != (READ | SEND):
+            issues.append("CORE تفتقد القراءة أو الكتابة")
+        for role_label, rid in (
+            (f"{team} Co-Manager", info["co_manager_role"]),
+            (info["advisor_name"], info["advisor_role"]),
+            (team, info["member_role"]),
+            (TECH, ROLES[TECH]),
+        ):
+            if rid in s.roles and s.for_role(ch, rid) & VIEW:
+                issues.append(f"{role_label} ترى القناة")
+        status = "مطابق" if not issues else " / ".join(issues)
+        scope.notes.append(f"فحص MANAGERS للقراءة فقط ({team}, {mgr_cid}) | {status} | دون تعديل")
 
 
 def department_rules(scope: Scope, teams: tuple[str, ...]) -> None:
     for team in teams:
         cat = CATEGORIES[f"{team.upper()} TEAM"]
-        lead = f"{team} Co-Manager"
-        advisor = f"{'Logistic' if team == 'Logistics' else team} Advisor"
         for cid in [cat, *children(cat)]:
             c = EXPECTED[cid]
-            reason = "عمل القسم وسجل المحادثة"
-            if c.name.endswith("・advisor"):
-                grants = {lead: DISCUSSION, advisor: DISCUSSION}
-                reason = "خصوصية المستشار والمسؤول"
+            if c.kind == "category":
+                key = "category"
+            elif c.name.endswith("・advisor・room"):
+                key = "advisor_room"
+            elif c.name.endswith("・advisor"):
+                key = "advisor"
             elif c.name.endswith("・announcements"):
-                grants = {lead: (READ | SEND, 0), advisor: READER, team: READER, TECH: READER}
-                reason = "النشر للمسؤول فقط"
+                key = "announcements"
+            elif c.name.endswith("・resources"):
+                key = "resources"
+            elif c.kind == "voice":
+                key = "room"
             else:
-                work = SPEAKER if c.kind == "voice" else DISCUSSION
-                if c.kind == "category":
-                    work = (DISCUSSION[0] | VOICE, 0)
-                grants = {
-                    lead: work,
-                    advisor: work,
-                    team: work,
-                    TECH: OBSERVER if c.kind != "text" else READER,
-                }
-            clear = ("Logistics",) if team == "Relations" else ()
-            scope.targets[cid] = Policy(reason, grants, clear=clear)
-        for cid in children(MANAGERS):
-            if EXPECTED[cid].name.endswith("・" + team.lower()):
-                scope.targets[cid] = Policy("تنسيق عبر المجلس فقط", {CORE: DISCUSSION})
+                key = "chat"
+            scope.targets[cid] = _policy_for_department_key(
+                team, key, allow_announcement_reactions=True
+            )
+
+
+def department_update_rules(
+    s: State,
+    scope: Scope,
+    teams: tuple[str, ...],
+    *,
+    allow_announcement_reactions: bool = True,
+) -> None:
+    scope.department_mode = True
+    scope.notes.append(
+        f"إعداد تفاعلات الإعلانات | allow_announcement_reactions="
+        f"{str(allow_announcement_reactions).lower()}"
+        + (
+            ""
+            if allow_announcement_reactions
+            else " | ملاحظة: قد يتيح ديسكورد استخدام تفاعل موجود مسبقًا."
+        )
+    )
+    if ROLES[TECH] in s.roles and s.roles[ROLES[TECH]].permissions & EXCESS:
+        scope.notes.append(
+            "تحذير صلاحيات Discord الدائمة | لا تزال تحتوي امتيازات إدارية؛ "
+            "لم تُعدّل الرتبة ولم تتوقف إصلاحات الأعضاء المستقلة."
+        )
+    excluded_bots = sum(m.bot for m in s.members.values())
+    excluded_admins = sum(
+        not m.bot and (u == s.owner or bool(s.base(m, u) & ADMIN)) for u, m in s.members.items()
+    )
+    scope.notes.append(
+        f"الاستبعادات | استُبعد {excluded_bots} بوتات من الإحصائيات "
+        f"وفُصل {excluded_admins} من المالك/Administrator عن تقييم الأعضاء العاديين."
+    )
+    _note_managers_read_only(s, scope, teams)
+    for team in teams:
+        info = DEPARTMENT_MAP["departments"][team]
+        scope.check_roles.update({team, info["advisor_name"], f"{team} Co-Manager", TECH})
+        inspection = audit_department(s, team)
+        scope.blockers.extend(inspection.conflicts)
+        if inspection.category_id not in s.channels:
+            continue
+        scope.targets[inspection.category_id] = _policy_for_department_key(
+            team, "category", allow_announcement_reactions=allow_announcement_reactions
+        )
+        for match in inspection.matches:
+            if match.conflict:
+                continue
+            policy = _policy_for_department_key(
+                team, match.key, allow_announcement_reactions=allow_announcement_reactions
+            )
+            if match.channel_id is None:
+                scope.creates.append(
+                    CreateSpec(
+                        key=create_target_key(team, match.key),
+                        name=match.expected,
+                        kind=create_kind(match.key),
+                        parent=inspection.category_id,
+                        policy=policy,
+                        reason=f"إنشاء {match.expected} بصلاحيات مغلقة منذ البداية",
+                    )
+                )
+            else:
+                scope.targets[match.channel_id] = policy
+                if match.current != match.expected:
+                    scope.renames[match.channel_id] = (
+                        match.expected,
+                        "تصحيح اسم القناة مع الحفاظ على المعرّف والنوع والرسائل",
+                    )
+        for extra_id in inspection.extra_work_ids:
+            scope.targets[extra_id] = _policy_for_department_key(
+                team, "chat", allow_announcement_reactions=allow_announcement_reactions
+            )
+            scope.notes.append(
+                f"حفظ قناة إضافية معتمدة ({team}) | {s.channels[extra_id].name} ({extra_id}) "
+                "دون إعادة تسمية أو حذف."
+            )
+        for unknown_id in inspection.unknown_channel_ids:
+            ch = s.channels[unknown_id]
+            scope.notes.append(
+                f"قناة إضافية غير معروفة محفوظة معزولة ({team}) | "
+                f"{ch.name} ({unknown_id}, {ch.kind}) | يلزم قرار قبل توسيع الرؤية."
+            )
 
 
 def governance(s: State, scope: Scope) -> None:
@@ -345,13 +540,25 @@ def activity(s: State, scope: Scope, name: str) -> None:
             )
 
 
-def rules(s: State, name: str) -> Scope:
+def rules(s: State, name: str, *, allow_announcement_reactions: bool = True) -> Scope:
+    if name in DEPARTMENT_UPDATE_SCOPES:
+        scope = Scope()
+        department_update_rules(
+            s,
+            scope,
+            DEPARTMENT_UPDATE_SCOPES[name],
+            allow_announcement_reactions=allow_announcement_reactions,
+        )
+        return scope
     if name not in SCOPES:
         raise Refused("نطاق غير معروف.")
     scope = Scope()
     if name in ("pilot", "remaining", "departments"):
         department_rules(
             scope, {"pilot": PILOT, "remaining": TEAMS[2:], "departments": TEAMS}[name]
+        )
+        _note_managers_read_only(
+            s, scope, {"pilot": PILOT, "remaining": TEAMS[2:], "departments": TEAMS}[name]
         )
     elif name == "governance":
         governance(s, scope)

@@ -944,3 +944,37 @@ def test_private_report_preserves_state_and_excludes_unmapped_ticket_names() -> 
     assert "sensitive-title" not in data
     assert "إعادة المعاينة بعد المحاكاة | فروق 0" in data
     assert original == s.fingerprint()
+
+
+class ErrorHandlingRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_write_once_handles_malformed_retry_after(self) -> None:
+        from bot.policy.live import RateLimitStop, write_once
+
+        live = MagicMock(spec=Live)
+        response = MagicMock(status=429, headers={"Retry-After": "not-a-number"})
+        live.write = AsyncMock(side_effect=discord.HTTPException(response, "rate limited"))
+        with (
+            patch("bot.policy.live.asyncio.sleep", new_callable=AsyncMock) as sleep_mock,
+            pytest.raises(RateLimitStop),
+        ):
+            await write_once(live, Step("rename", "1", "", "a", "b", "r"), "reason")
+        sleep_mock.assert_awaited_once_with(0.0)
+
+    async def test_access_and_command_error_handlers_ignore_expired_tokens(self) -> None:
+        from bot.views.access import failure
+
+        expired = discord.HTTPException(
+            MagicMock(status=401), {"code": 50027, "message": "Invalid Webhook Token"}
+        )
+        i = MagicMock(spec=discord.Interaction)
+        i.response.is_done.return_value = True
+        i.followup.send = AsyncMock(side_effect=expired)
+        i.response.send_message = AsyncMock(side_effect=expired)
+        with self.assertLogs("bot.views.access", level="WARNING"):
+            await failure(i, expired)
+        i.followup.send.assert_not_awaited()
+
+        group = Management(Settings("dummy", enable_policy=True))
+        with self.assertLogs("bot.policy.commands", level="WARNING"):
+            await group.on_error(i, expired)
+        i.followup.send.assert_not_awaited()

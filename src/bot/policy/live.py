@@ -10,19 +10,24 @@ import discord
 
 from bot.channels import fetch_channels
 from bot.config import load_settings
+from bot.departments import DEPARTMENT_CATEGORY_IDS
 from bot.policy.model import (
     ACCESS,
     EXPECTED,
     GUILD,
+    REACT,
     ROOM,
     Channel,
     Person,
     Refused,
     Role,
     State,
+    bits,
 )
 from bot.policy.plan import Step
 from bot.policy.rules import HR_TEAM, ROOM_RULES
+
+DEPT_CHECK_ACCESS = ACCESS | REACT | bits("embed_links", "attach_files")
 
 
 class RateLimitStop(Refused):
@@ -160,6 +165,22 @@ class Live:
                 int(GUILD), int(step.target), permissions=str(step.after), reason=reason
             )
         elif step.kind == "create":
+            if step.target:
+                spec = step.after
+                kind_code = {"text": 0, "voice": 2}[spec["kind"]]
+                rules = [
+                    {"type": 0, "id": rid, "allow": str(a), "deny": str(d)}
+                    for rid, (a, d) in spec["rules"].items()
+                ]
+                room = await http.create_channel(
+                    int(GUILD),
+                    kind_code,
+                    name=spec["name"],
+                    parent_id=int(spec["parent"]),
+                    permission_overwrites=rules,
+                    reason=reason,
+                )
+                return str(room["id"])
             rules = [
                 {"type": 0, "id": rid, "allow": str(a), "deny": str(d)}
                 for rid, (a, d) in ROOM_RULES.items()
@@ -183,13 +204,17 @@ def check_permissions(
 ) -> None:
     for c in channels:
         cid = str(c.id)
-        if cid not in EXPECTED or not isinstance(c, (discord.TextChannel, discord.VoiceChannel)):
+        in_dept = c.category_id is not None and str(c.category_id) in DEPARTMENT_CATEGORY_IDS
+        if (cid not in EXPECTED and not in_dept) or not isinstance(
+            c, (discord.TextChannel, discord.VoiceChannel)
+        ):
             continue
+        mask = DEPT_CHECK_ACCESS if in_dept else ACCESS
         for member in people:
             uid = str(member.id)
             raw = c.permissions_for(member)
             expected = state.effective(state.channels[cid], state.members[uid], uid)
-            if (raw.value & ACCESS if raw.view_channel else 0) != expected & ACCESS:
+            if (raw.value & mask if raw.view_channel else 0) != expected & mask:
                 raise Refused(f"تباين في حساب الصلاحيات | {cid}")
 
 
@@ -202,6 +227,11 @@ async def write_once(live: Live, step: Step, reason: str) -> str | None:
         raise RateLimitStop("حد الطلبات. توقفت الخطة للمراجعة.") from exc
     except discord.HTTPException as exc:
         if exc.status == 429:
-            await asyncio.sleep(float(exc.response.headers.get("Retry-After", "0")))
+            raw_retry = exc.response.headers.get("Retry-After", "0")
+            try:
+                delay = max(0.0, float(raw_retry))
+            except (TypeError, ValueError):
+                delay = 0.0
+            await asyncio.sleep(delay)
             raise RateLimitStop("حد الطلبات. توقفت الخطة للمراجعة.") from exc
         raise

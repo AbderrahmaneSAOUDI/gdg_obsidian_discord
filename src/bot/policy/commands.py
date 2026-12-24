@@ -41,10 +41,15 @@ async def verify_status(root: Path, pid: str, current: str) -> str:
     if not await asyncio.to_thread(path.exists):
         return "لم يجر التنفيذ."
     record = await asyncio.to_thread(load, path)
+    if record.get("cancelled"):
+        return "أُلغيت الخطة."
     match = "مطابق" if record["expected"] == current else "تغيّرت الحالة"
+    created = record.get("created") or {}
+    created_label = f"{len(created)} قناة" if created else str(record.get("room", "—"))
+    pending = record.get("pending_create") or record.get("pending") or "—"
     return (
         f"{match} | تم {record.get('done', 0)} وتراجع {record.get('undone', 0)} "
-        f"| غرفة {record.get('room', '—')} | خطوة معلقة {record.get('pending') or '—'}"
+        f"| مستحدث {created_label} | خطوة معلقة {pending}"
     )
 
 
@@ -82,6 +87,11 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
         cause = getattr(error, "original", error)
         if isinstance(cause, app_commands.CheckFailure):
             return
+        if isinstance(cause, discord.InteractionResponded) or (
+            isinstance(cause, discord.HTTPException) and cause.code in {10062, 40060, 50027}
+        ):
+            LOGGER.warning("GDG command interaction expired or already acknowledged.")
+            return
         if isinstance(cause, Refused):
             message = str(cause)
         else:
@@ -92,7 +102,14 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
             if interaction.response.is_done()
             else interaction.response.send_message
         )
-        await send(message, ephemeral=True)
+        try:
+            await send(
+                message,
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except (discord.HTTPException, discord.InteractionResponded):
+            LOGGER.exception("Could not deliver the private GDG command error")
 
     async def review(
         self,
@@ -111,10 +128,14 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
         if technical and (pid or not scope):
             raise Refused("التقارير الخاصة غير متاحة لمسؤول ديسكورد.")
         header = "معاينة خاصة فقط. لا تنفيذ ولا اعتماد."
+        allow_reactions = True
         if pid:
             record = await asyncio.to_thread(lookup, root, pid)
             scope = record["plan"]["name"]
             maintenance = HR in record["plan"]["approvals"]
+            allow_reactions = (
+                record["plan"].get("options", {}).get("allow_announcement_reactions", True)
+            )
             header = await verify_status(root, pid, s.fingerprint())
             if time.time() > record["expires"] or record["plan"]["base"] != s.fingerprint():
                 header += " | المعاينة الأصلية منتهية أو مختلفة. التقرير التالي للحالة الحالية."
@@ -130,7 +151,13 @@ class Management(app_commands.Group, name="gdg", description="Private GDG access
                 if not n.startswith("archive-") and n not in ("pilot", "remaining")
             ]
         ):
-            p = await asyncio.to_thread(preview, s, name, maintenance or technical)
+            p = await asyncio.to_thread(
+                preview,
+                s,
+                name,
+                maintenance or technical,
+                allow_announcement_reactions=allow_reactions,
+            )
             if scope and not pid and p.steps and not p.blockers and not self.settings.dry_run:
                 plan_id = await asyncio.to_thread(save, root, s, p, actor)
                 header = f"معاينة صالحة 15 دقيقة | `{plan_id}` | موافقات {p.approvals}"

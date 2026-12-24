@@ -69,6 +69,7 @@ class Plan:
     blockers: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     impact: list[str] = field(default_factory=list)
+    options: dict[str, Any] = field(default_factory=dict)
 
     def changes(self) -> str:
         return digest([asdict(step) for step in self.steps])
@@ -78,8 +79,20 @@ def transition(s: State, step: Step, created: str = ROOM_KEY) -> None:
     if step.kind == "role":
         s.roles[step.target] = replace(s.roles[step.target], permissions=step.after)
     elif step.kind == "create":
-        s.channels[created] = Channel(ROOM, "voice", HR_TEAM, dict(ROOM_RULES))
+        if step.target:
+            spec = step.after
+            channel_id = step.target if created == ROOM_KEY else created
+            s.channels[channel_id] = Channel(
+                spec["name"],
+                spec["kind"],
+                spec["parent"],
+                {k: tuple(v) for k, v in spec["rules"].items()},
+            )
+        else:
+            s.channels[created] = Channel(ROOM, "voice", HR_TEAM, dict(ROOM_RULES))
     elif step.kind == "rename":
+        if s.channels[step.cid].name != step.before:
+            raise Refused("تغيّر اسم القناة بعد المعاينة.")
         s.channels[step.cid].name = step.after
     else:
         if tuple(s.synced(step.cid)) != step.synced:
@@ -93,16 +106,22 @@ def transition(s: State, step: Step, created: str = ROOM_KEY) -> None:
 
 
 def check_map(s: State, scope: Scope) -> None:
-    ids = set(scope.targets)
-    ids.update(c.parent for k, c in EXPECTED.items() if k in scope.targets and c.parent)
-    for cid in sorted(ids):
-        expected = EXPECTED.get(cid, Channel(ROOM, "voice", HR_TEAM))
-        c = s.channels.get(cid)
-        names = [expected.name]
-        if scope.rename == cid:
-            names.append(expected.name.removeprefix("╭-➤ "))
-        if not c or c.kind != expected.kind or c.name not in names or c.parent != expected.parent:
-            scope.blockers.append(f"هوية أو نوع أو أب مختلف | {expected.name} {cid}")
+    if not scope.department_mode:
+        ids = set(scope.targets)
+        ids.update(c.parent for k, c in EXPECTED.items() if k in scope.targets and c.parent)
+        for cid in sorted(ids):
+            expected = EXPECTED.get(cid, Channel(ROOM, "voice", HR_TEAM))
+            c = s.channels.get(cid)
+            names = [expected.name]
+            if scope.rename == cid:
+                names.append(expected.name.removeprefix("╭-➤ "))
+            if (
+                not c
+                or c.kind != expected.kind
+                or c.name not in names
+                or c.parent != expected.parent
+            ):
+                scope.blockers.append(f"هوية أو نوع أو أب مختلف | {expected.name} {cid}")
     for cid in scope.targets:
         if cid not in s.channels:
             continue
@@ -112,6 +131,8 @@ def check_map(s: State, scope: Scope) -> None:
                     scope.check_roles.add(role_name)
     for p in scope.targets.values():
         scope.check_roles.update((*p.grants, *p.clear))
+    for spec in scope.creates:
+        scope.check_roles.update((*spec.policy.grants, *spec.policy.clear))
     for name in sorted(scope.check_roles | {"@everyone"}):
         role = s.roles.get(ROLES[name])
         if not role or role.name != name or role.managed != (name == "Ticket Tool"):
@@ -210,9 +231,13 @@ def preflight(s: State, step: Step) -> None:
     perms = s.effective(c, me, s.bot)
     needed = VIEW | bits("manage_channels" if step.kind in ("rename", "create") else "manage_roles")
     if step.kind == "create":
-        needed |= bits("manage_roles") | READ | VOICE
+        needed |= bits("manage_roles") | READ
+        if not step.target or step.after["kind"] == "voice":
+            needed |= VOICE
     if needed & ~perms:
         raise Refused(f"صلاحيات البوت ناقصة | {step.cid}")
+    if step.kind == "rename" and c.name != step.before:
+        raise Refused(f"تغيّر اسم القناة بعد المعاينة | {step.cid}")
     if step.kind == "overwrite":
         a, d = step.after or (0, 0)
         if (a | d) & ~base and not base & ADMIN:
@@ -285,14 +310,30 @@ def impact(s: State, end: State, cid: str, plan: Plan) -> None:
     )
 
 
-def preview(s: State, name: str, maintenance: bool = False) -> Plan:
+def preview(
+    s: State,
+    name: str,
+    maintenance: bool = False,
+    *,
+    allow_announcement_reactions: bool = True,
+) -> Plan:
     s.validate()
-    scope = rules(s, name)
+    scope = rules(s, name, allow_announcement_reactions=allow_announcement_reactions)
     if maintenance:
         scope.approvals.add(HR)
     check_map(s, scope)
+    options = (
+        {"allow_announcement_reactions": allow_announcement_reactions}
+        if scope.department_mode
+        else {}
+    )
     plan = Plan(
-        name, s.fingerprint(), sorted(scope.approvals), blockers=scope.blockers, notes=scope.notes
+        name,
+        s.fingerprint(),
+        sorted(scope.approvals),
+        blockers=scope.blockers,
+        notes=scope.notes,
+        options=options,
     )
     if plan.blockers:
         return plan
@@ -378,14 +419,19 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
         if bad:
             plan.blockers.append(f"تعارض فعلي {cid} | {', '.join(bad)}")
     # Keep sync where the parent's final rules satisfy the child exactly.
+    # Department updates edit children explicitly because Discord's REST API does
+    # not propagate category overwrite PATCH/PUT calls to existing children.
     inherited = set()
-    for cid, p in scope.targets.items():
-        c = s.channels[cid]
-        if c.parent in final and c.rules == s.channels[c.parent].rules:
-            candidate = replace(c, rules=final[c.parent].rules)
-            if desired(s, candidate, p).rules == candidate.rules and not conflicts(s, candidate, p):
-                inherited.add(cid)
-                final[cid] = candidate
+    if not scope.department_mode:
+        for cid, p in scope.targets.items():
+            c = s.channels[cid]
+            if c.parent in final and c.rules == s.channels[c.parent].rules:
+                candidate = replace(c, rules=final[c.parent].rules)
+                if desired(s, candidate, p).rules == candidate.rules and not conflicts(
+                    s, candidate, p
+                ):
+                    inherited.add(cid)
+                    final[cid] = candidate
     for cid in sorted(final, key=lambda k: (s.channels[k].kind == "category", k)):
         if cid in inherited:
             continue
@@ -435,8 +481,38 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
         old = end.channels[cid].name
         if old.startswith("╭-➤ "):
             add(end, plan, Step("rename", cid, "", old, old.removeprefix("╭-➤ "), "إغلاق النشاط"))
+    for cid, (new_name, reason) in sorted(scope.renames.items()):
+        old = end.channels[cid].name
+        if old != new_name:
+            add(end, plan, Step("rename", cid, "", old, new_name, reason))
     if scope.create:
         add(end, plan, Step("create", HR_TEAM, "", None, ROOM_RULES, "غرفة خاصة منذ الإنشاء"))
+    for spec in scope.creates:
+        if s.bot and not s.effective(s.channels[spec.parent], s.members[s.bot], s.bot) & VIEW:
+            plan.blockers.append(f"البوت لا يرى التصنيف الأب {spec.parent}")
+        template = Channel(spec.name, spec.kind, spec.parent, {GUILD: (0, VIEW)})
+        locked = desired(s, template, spec.policy)
+        locked.rules[GUILD] = patch(locked.rules.get(GUILD, (0, 0)), 0, VIEW)
+        rules_payload = {rid: [a, d] for rid, (a, d) in sorted(locked.rules.items())}
+        step_after = {
+            "name": spec.name,
+            "kind": spec.kind,
+            "parent": spec.parent,
+            "rules": rules_payload,
+        }
+        add(end, plan, Step("create", spec.parent, spec.key, None, step_after, spec.reason))
+        created_ch = end.channels[spec.key]
+        if bad := conflicts(end, created_ch, spec.policy):
+            plan.blockers.append(f"تعذر ضمان خصوصية القناة الجديدة {spec.name} | {', '.join(bad)}")
+        count = sum(
+            bool(end.effective(created_ch, m, uid) & VIEW)
+            for uid, m in s.members.items()
+            if not m.bot and not s.base(m, uid) & ADMIN
+        )
+        plan.impact.append(
+            f"{spec.name} ({spec.kind}, {spec.key}) | قناة جديدة بلا سجل سابق "
+            f"| رؤية متوقعة لـ {count} أعضاء غير إداريين"
+        )
     if name == "governance":
         board = [(u, m) for u, m in s.members.items() if not m.bot and ROLES[CORE] in m.roles]
         ann = next(k for k in scope.targets if s.channels[k].name.endswith("admin・announcements"))
@@ -479,7 +555,11 @@ def preview(s: State, name: str, maintenance: bool = False) -> Plan:
         if conflicts(end, end.channels[cid], p):
             plan.blockers.append(f"تعذر تحقيق السياسة | {cid}")
     if s.bot:
-        for cid in [*scope.targets, *([ROOM_KEY] if scope.create else [])]:
+        created_keys = [
+            *([ROOM_KEY] if scope.create else []),
+            *(spec.key for spec in scope.creates if spec.key in end.channels),
+        ]
+        for cid in [*scope.targets, *created_keys]:
             if not end.effective(end.channels[cid], end.members[s.bot], s.bot) & VIEW:
                 plan.blockers.append(f"يفقد البوت وصول التحقق | {cid}")
     plan.blockers = list(dict.fromkeys(plan.blockers))

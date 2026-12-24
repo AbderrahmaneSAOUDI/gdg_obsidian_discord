@@ -1,0 +1,95 @@
+{
+  "guild_id": "1037696683330506802",
+  "core_role": "1415741707420696657",
+  "discord_manager_role": "1415449016799596644",
+  "managers_category": "1576188509146845388",
+  "departments": {
+    "Relations": {
+      "category": "1297206520081023075",
+      "member_role": "1439142737680269362",
+      "advisor_name": "Relations Advisor",
+      "advisor_role": "1580166898660679862",
+      "co_manager_role": "1415746859649204356",
+      "managers_channel_read_only_check": "1558947052275236965",
+      "channels": {
+        "advisor": "1580176862431412304",
+        "announcements": "1415371221411037305",
+        "chat": "1415371657165406208",
+        "resources": null,
+        "advisor_room": null,
+        "room": "1296577887897649236"
+      },
+      "extra_work_channels": []
+    },
+    "Logistics": {
+      "category": "1560593839595462656",
+      "member_role": "1415789979627683870",
+      "advisor_name": "Logistic Advisor",
+      "advisor_role": "1580167010640339117",
+      "co_manager_role": "1548335261916860426",
+      "managers_channel_read_only_check": "1558948132388347964",
+      "channels": {
+        "advisor": "1580523928479338496",
+        "announcements": "1558948587218407485",
+        "chat": "1558948786745770084",
+        "resources": null,
+        "advisor_room": null,
+        "room": "1558949192188170313"
+      },
+      "extra_work_channels": []
+    },
+    "Media": {
+      "category": "1297206793428140032",
+      "member_role": "1439142832806957147",
+      "advisor_name": "Media Advisor",
+      "advisor_role": "1580167060795957298",
+      "co_manager_role": "1415790097315397844",
+      "managers_channel_read_only_check": "1415370146687615178",
+      "channels": {
+        "advisor": "1580524310391693393",
+        "announcements": "1415363514196955167",
+        "chat": "1037700395595743262",
+        "resources": null,
+        "advisor_room": "1585376793811091669",
+        "room": "1296578203447726100"
+      },
+      "extra_work_channels": []
+    },
+    "Design": {
+      "category": "1297206724104556565",
+      "member_role": "1439142883478343825",
+      "advisor_name": "Design Advisor",
+      "advisor_role": "1580167858430943322",
+      "co_manager_role": "1415792645149687859",
+      "managers_channel_read_only_check": "1415372663634792488",
+      "channels": {
+        "advisor": "1580524462514774167",
+        "announcements": "1415372561692360714",
+        "chat": "1299342235707510885",
+        "resources": "1037700414914703400",
+        "advisor_room": null,
+        "room": "1296578382728790026"
+      },
+      "extra_work_channels": [
+        "1314586910802448394"
+      ]
+    },
+    "Dev": {
+      "category": "1310696641313116200",
+      "member_role": "1439142894882783272",
+      "advisor_name": "Dev Advisor",
+      "advisor_role": "1580167961296244886",
+      "co_manager_role": "1415794418950082560",
+      "managers_channel_read_only_check": "1415369657623380088",
+      "channels": {
+        "advisor": "1580550930821025802",
+        "announcements": "1415361237126221885",
+        "chat": "1310723903789994066",
+        "resources": "1314584762047922206",
+        "advisor_room": null,
+        "room": "1310725551492956273"
+      },
+      "extra_work_channels": []
+    }
+  }
+}

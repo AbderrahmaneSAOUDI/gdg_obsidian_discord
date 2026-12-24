@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import io
 import os
+import tempfile
 import unittest
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from zipfile import ZipFile
@@ -12,7 +14,7 @@ import discord
 
 from bot.__main__ import build_bot
 from bot.config import Settings, load_settings
-from bot.inventory import export_inventory
+from bot.inventory import export_inventory, save_inventory
 from bot.policy.model import GUILD
 from bot.views import ControlPanel
 
@@ -121,7 +123,10 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await panel.interaction_check(i))
         button = next(b for b in panel.children if b.custom_id == "gdg:control:export")
         self.guild.fetch_member.return_value = self.member
-        await button.callback(i)
+        with patch(
+            "bot.views.control.save_inventory", return_value=Path("server_exports/test.xlsx")
+        ):
+            await button.callback(i)
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         sent = i.followup.send.await_args.kwargs
         self.assertTrue(sent["ephemeral"])
@@ -130,8 +135,22 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
         await button.callback(i)
         self.assertNotIn("file", i.followup.send.await_args.kwargs)
         i.filesize_limit = 1
-        await button.callback(i)
+        self.member.guild_permissions = discord.Permissions(manage_guild=True)
+        with patch(
+            "bot.views.control.save_inventory", return_value=Path("server_exports/test.xlsx")
+        ):
+            await button.callback(i)
         self.assertIn("upload limit", i.followup.send.await_args.args[0])
+
+    def test_saved_workbooks_are_private_and_do_not_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "exports"
+            first = save_inventory(b"first", 123, directory)
+            second = save_inventory(b"second", 123, directory)
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.read_bytes(), b"first")
+            self.assertEqual(second.read_bytes(), b"second")
+            self.assertEqual(first.stat().st_mode & 0o777, 0o600)
 
     def test_member_intent_opt_in(self) -> None:
         with patch.dict(
@@ -202,6 +221,36 @@ class InventoryTests(unittest.IsolatedAsyncioTestCase):
             i.response.send_message.assert_not_awaited()
             i.followup.send.assert_not_awaited()
             self.guild.fetch_roles.assert_not_awaited()
+
+    async def test_stalled_export_returns_private_timeout_and_releases_lock(self) -> None:
+        import asyncio
+
+        from bot.views.control import EXPORT_LOCK
+
+        panel = ControlPanel(Settings("dummy"))
+        i = MagicMock(spec=discord.Interaction)
+        i.guild = self.guild
+        i.user = MagicMock(spec=discord.Member)
+        i.user.guild_permissions = discord.Permissions(manage_guild=True)
+        i.user.roles = []
+        i.response.defer = AsyncMock()
+        i.response.is_done.return_value = True
+        i.followup.send = AsyncMock()
+
+        async def stalled(*args: object) -> tuple[bytes, str]:
+            await asyncio.Event().wait()
+            return b"", ""
+
+        with (
+            patch("bot.views.control.export_inventory", stalled),
+            patch("bot.views.control.EXPORT_TIMEOUT_SECONDS", 0.01),
+            self.assertLogs("bot.views.control", level="INFO") as logs,
+        ):
+            await panel.export(i)
+        self.assertIn("timed out", i.followup.send.await_args.args[0])
+        self.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
+        self.assertFalse(EXPORT_LOCK.locked())
+        self.assertTrue(any("[EXPORT] Inventory timed out" in line for line in logs.output))
 
     async def test_incomplete_roster_and_exact_masks(self) -> None:
         self.guild.member_count = 2

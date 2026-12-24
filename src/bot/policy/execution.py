@@ -18,7 +18,7 @@ from typing import Any
 from filelock import AsyncFileLock, Timeout
 
 from bot.policy.live import Live, RateLimitStop, write_once
-from bot.policy.model import CORE, GUILD, HR, ROLES, TECH, Refused, State, digest
+from bot.policy.model import CORE, GUILD, HR, ROLES, TECH, VIEW, Refused, State, digest
 from bot.policy.plan import Plan, Step, preflight, preview, transition
 from bot.policy.rules import ROOM_RULES
 
@@ -126,6 +126,12 @@ def recover_plan(data: Record) -> Plan:
 async def approve(root: Path, live: Live, pid: str, actor: str, role: str) -> None:
     async with exclusive(root):
         data = await asyncio.to_thread(lookup, root, pid)
+        progress = root / f"{pid}.progress.json"
+        if await asyncio.to_thread(progress.exists):
+            record = await asyncio.to_thread(load, progress)
+            if record.get("cancelled"):
+                raise Refused("أُلغيت هذه الخطة من قبل. أعد المعاينة.")
+            raise Refused("استُخدمت هذه الخطة من قبل.")
         s = await live.read()
         if (
             role not in data["plan"]["approvals"]
@@ -141,6 +147,37 @@ async def approve(root: Path, live: Live, pid: str, actor: str, role: str) -> No
         )
 
 
+async def cancel(root: Path, live: Live, pid: str, actor: str, president: int | None) -> str:
+    """Invalidate a saved plan without sending any Discord writes."""
+    async with exclusive(root):
+        data = await asyncio.to_thread(lookup, root, pid)
+        s = await live.read()
+        authorize(s, actor, president)
+        if ROLES[TECH] in s.members[actor].roles:
+            raise Refused("التقارير الخاصة غير متاحة لمسؤول ديسكورد.")
+        if actor != data["requested"]:
+            raise Refused("هذه الخطة مرتبطة بصاحب المعاينة فقط.")
+        progress = root / f"{pid}.progress.json"
+        if await asyncio.to_thread(progress.exists):
+            record = await asyncio.to_thread(load, progress)
+            if record.get("cancelled"):
+                raise Refused("أُلغيت هذه الخطة من قبل.")
+            raise Refused("لا يمكن إلغاء خطة استُخدمت أو نُفذت من قبل.")
+        await asyncio.to_thread(
+            persist,
+            progress,
+            {
+                "id": pid,
+                "expected": None,
+                "invalid": True,
+                "cancelled": True,
+                "cancelled_by": actor,
+                "at": time.time(),
+            },
+        )
+        return f"أُلغيت الخطة {pid} دون إجراء أي تعديل."
+
+
 async def check_approvals(root: Path, pid: str, s: State, p: Plan) -> None:
     for role in p.approvals:
         path = root / f"{pid}.{role}.json"
@@ -151,23 +188,78 @@ async def check_approvals(root: Path, pid: str, s: State, p: Plan) -> None:
             raise Refused("انتهى التفويض.")
 
 
+def _resolve_created(journal: Record, key: str) -> str:
+    created = journal.get("created", {})
+    if key in created:
+        return created[key]
+    return key
+
+
+def _step_with_options(p: Plan) -> bool:
+    return bool(p.options.get("allow_announcement_reactions", True))
+
+
 def undo_steps(journal: Record, p: Plan) -> list[Step]:
     result = []
+    created = journal.get("created", {})
     for t in reversed(p.steps[: journal["done"]]):
         if t.kind == "create":
-            for rid in (ROLES[TECH], ROLES[HR]):
-                result.append(
-                    Step(
-                        "overwrite",
-                        journal["room"],
-                        rid,
-                        ROOM_RULES[rid],
-                        None,
-                        "عزل الغرفة للمراجعة دون حذف",
+            if t.target:
+                real_id = created.get(t.target)
+                if not real_id:
+                    raise Refused(f"معرّف القناة المنشأة غير مسجل | {t.target}")
+                rules = t.after["rules"]
+                everyone_rule = tuple(rules.get(GUILD, (0, 0)))
+                if everyone_rule != (0, VIEW):
+                    result.append(
+                        Step(
+                            "overwrite",
+                            real_id,
+                            GUILD,
+                            everyone_rule,
+                            (0, VIEW),
+                            "عزل القناة المستحدثة للمراجعة دون حذف",
+                        )
                     )
-                )
+                for rid in sorted(rules):
+                    if rid == GUILD:
+                        continue
+                    result.append(
+                        Step(
+                            "overwrite",
+                            real_id,
+                            rid,
+                            tuple(rules[rid]),
+                            None,
+                            "عزل القناة المستحدثة للمراجعة دون حذف",
+                        )
+                    )
+            else:
+                for rid in (ROLES[TECH], ROLES[HR]):
+                    result.append(
+                        Step(
+                            "overwrite",
+                            journal["room"],
+                            rid,
+                            ROOM_RULES[rid],
+                            None,
+                            "عزل الغرفة للمراجعة دون حذف",
+                        )
+                    )
         else:
-            result.append(t.reverse())
+            rev = t.reverse()
+            resolved_cid = _resolve_created(journal, rev.cid)
+            if resolved_cid != rev.cid:
+                rev = Step(
+                    rev.kind,
+                    resolved_cid,
+                    rev.target,
+                    rev.before,
+                    rev.after,
+                    rev.reason,
+                    rev.synced,
+                )
+            result.append(rev)
     return result[journal["undone"] :]
 
 
@@ -182,10 +274,12 @@ async def execute(
         authorize(s, actor, president)
         if not s.bot or s.guild != GUILD:
             raise Refused("تعذر التحقق من حساب التنفيذ.")
+        allow_reactions = _step_with_options(p)
         if rollback:
             journal = await asyncio.to_thread(load, path)
             if (
-                journal.get("pending")
+                journal.get("cancelled")
+                or journal.get("pending")
                 or journal["expected"] != s.fingerprint()
                 or journal["id"] != pid
             ):
@@ -194,14 +288,25 @@ async def execute(
             if not steps:
                 raise Refused("لا توجد خطوات مؤكدة للتراجع.")
         else:
+            if p.name.startswith("dept:") and actor != data["requested"]:
+                raise Refused("هذه الخطة مرتبطة بصاحب المعاينة فقط.")
             if await asyncio.to_thread(path.exists):
+                existing = await asyncio.to_thread(load, path)
+                if existing.get("cancelled"):
+                    raise Refused("أُلغيت هذه الخطة من قبل. أعد المعاينة.")
                 raise Refused("استُخدمت هذه الخطة من قبل.")
             if time.time() > data["expires"] or s.fingerprint() != p.base:
                 await asyncio.to_thread(
                     persist, path, {"id": pid, "expected": None, "invalid": True}
                 )
                 raise Refused("انتهت الخطة أو تغيرت الحالة. أعد المعاينة.")
-            current = await asyncio.to_thread(preview, s, p.name, HR in p.approvals)
+            current = await asyncio.to_thread(
+                preview,
+                s,
+                p.name,
+                HR in p.approvals,
+                allow_announcement_reactions=allow_reactions,
+            )
             if (
                 current.blockers
                 or current.changes() != p.changes()
@@ -213,10 +318,21 @@ async def execute(
             await asyncio.to_thread(persist, backup, asdict(s))
             if digest(await asyncio.to_thread(load, backup)) != p.base:
                 raise Refused("النسخة الاحتياطية غير صالحة.")
-            journal = {"id": pid, "done": 0, "undone": 0, "expected": p.base, "events": []}
+            journal = {
+                "id": pid,
+                "done": 0,
+                "undone": 0,
+                "expected": p.base,
+                "events": [],
+                "created": {},
+            }
             steps = p.steps
         key = "undone" if rollback else "done"
         for t in steps:
+            if not rollback and t.kind != "create":
+                resolved_cid = _resolve_created(journal, t.cid)
+                if resolved_cid != t.cid:
+                    t = Step(t.kind, resolved_cid, t.target, t.before, t.after, t.reason, t.synced)
             index = journal[key] + 1
             reason = f"GDG {pid} {key} {index} by {actor} - {t.reason}"
             try:
@@ -224,12 +340,17 @@ async def execute(
                 if tuple(s.synced(t.cid)) != t.synced and t.kind == "overwrite":
                     raise Refused("تعارض مزامنة.")
                 journal["pending"] = reason
+                if t.kind == "create":
+                    journal["pending_create"] = t.target or "room"
                 await asyncio.to_thread(persist, path, journal)
                 room = await write_once(live, t, reason)
                 if t.kind == "create":
-                    if not room:
-                        raise Refused("معرّف الغرفة غير متاح.")
-                    journal["room"] = room
+                    if not room or not room.isascii() or not room.isdecimal():
+                        raise Refused("معرّف القناة الجديدة غير متاح أو غير صالح.")
+                    if t.target:
+                        journal.setdefault("created", {})[t.target] = room
+                    else:
+                        journal["room"] = room
                     await asyncio.to_thread(persist, path, journal)
                 transition(s, t, room or "")
                 fresh = await live.read()
@@ -238,6 +359,7 @@ async def execute(
                 journal[key] = index
                 journal["events"].append({"reason": reason, "at": time.time()})
                 journal["pending"] = None
+                journal["pending_create"] = None
                 journal["expected"] = s.fingerprint()
                 await asyncio.to_thread(persist, path, journal)
                 LOGGER.info("Confirmed %s", reason)
@@ -246,11 +368,17 @@ async def execute(
                 LOGGER.exception("Stopped %s", reason)
                 if isinstance(exc, RateLimitStop):
                     journal["pending"] = None
+                    journal["pending_create"] = None
                     await asyncio.to_thread(persist, path, journal)
                 status = "تعذر التحقق من النتيجة"
                 try:
                     actual = await live.read()
-                    remaining = await asyncio.to_thread(preview, actual, p.name)
+                    remaining = await asyncio.to_thread(
+                        preview,
+                        actual,
+                        p.name,
+                        allow_announcement_reactions=allow_reactions,
+                    )
                     status = (
                         f"فروق {len(remaining.steps)} وموانع {len(remaining.blockers)}"
                         if not journal.get("pending")
@@ -259,15 +387,36 @@ async def execute(
                     )
                 except Exception:
                     LOGGER.exception("Recheck failed for %s", pid)
+                pending_note = (
+                    f" إنشاء معلق: {journal['pending_create']}."
+                    if journal.get("pending_create")
+                    else ""
+                )
                 return (
                     f"توقفت {pid} عند {index} ({t.cid}). تم {journal['done']} "
-                    f"وتراجع {journal['undone']}. {status}. راجع verify قبل rollback."
+                    f"وتراجع {journal['undone']}.{pending_note} {status}. راجع verify قبل rollback."
                 )
         if rollback:
-            room_note = f" الغرفة {journal['room']} معزولة للمراجعة." if "room" in journal else ""
+            created_ids = list(journal.get("created", {}).values())
+            if created_ids:
+                room_note = f" القنوات المستحدثة معزولة دون حذف: {', '.join(created_ids)}."
+            elif "room" in journal:
+                room_note = f" الغرفة {journal['room']} معزولة للمراجعة."
+            else:
+                room_note = ""
             return f"تم التراجع عن التغييرات المؤكدة للخطة {pid}.{room_note}"
-        remaining = await asyncio.to_thread(preview, s, p.name)
+        remaining = await asyncio.to_thread(
+            preview,
+            s,
+            p.name,
+            allow_announcement_reactions=allow_reactions,
+        )
+        created_summary = (
+            ", ".join(journal["created"].values())
+            if journal.get("created")
+            else journal.get("room", "—")
+        )
         return (
             f"{pid} | تم {journal['done']} | فروق {len(remaining.steps)} "
-            f"| موانع {len(remaining.blockers)} | الغرفة {journal.get('room', '—')}"
+            f"| موانع {len(remaining.blockers)} | القنوات الجديدة {created_summary}"
         )

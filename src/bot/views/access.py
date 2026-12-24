@@ -20,10 +20,22 @@ LOGGER = logging.getLogger(__name__)
 
 
 async def failure(i: discord.Interaction, error: Exception) -> None:
+    if isinstance(error, discord.InteractionResponded) or (
+        isinstance(error, discord.HTTPException) and error.code in {10062, 40060, 50027}
+    ):
+        LOGGER.warning("Access panel interaction expired or already acknowledged.")
+        return
     if not isinstance(error, Refused):
         LOGGER.error("Access panel failed", exc_info=error)
     send = i.followup.send if i.response.is_done() else i.response.send_message
-    await send(str(error) if isinstance(error, Refused) else "تعذر إكمال الطلب.", ephemeral=True)
+    try:
+        await send(
+            str(error) if isinstance(error, Refused) else "تعذر إكمال الطلب.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except (discord.HTTPException, discord.InteractionResponded):
+        LOGGER.exception("Could not deliver the private access panel error")
 
 
 class PlanModal(ui.Modal):

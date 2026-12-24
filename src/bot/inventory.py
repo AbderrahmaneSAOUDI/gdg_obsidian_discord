@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
+import tempfile
 from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from pathlib import Path
 
 import discord
 import xlsxwriter
@@ -17,6 +20,24 @@ from bot.channels import fetch_channels
 LOGGER = logging.getLogger(__name__)
 
 type Row = tuple[str | int, ...]
+
+
+def save_inventory(data: bytes, guild_id: int, export_dir: Path | None = None) -> Path:
+    """Save a private workbook without overwriting an earlier export."""
+    directory = export_dir or Path(__file__).resolve().parents[2] / "server_exports"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    fd, filename = tempfile.mkstemp(
+        prefix=f"gdg-{guild_id}-{stamp}-", suffix=".xlsx", dir=directory
+    )
+    path = Path(filename)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 def flags(permissions: discord.Permissions) -> str:
@@ -195,21 +216,28 @@ def workbook(
 
 
 async def export_inventory(guild: discord.Guild, include_members: bool) -> tuple[bytes, str]:
+    LOGGER.info("[EXPORT] Fetching server roles (guild %s)", guild.id)
     roles = await guild.fetch_roles()
+    LOGGER.info("[EXPORT] Fetching channels (%s roles)", len(roles))
     channels = await fetch_channels(guild)
+    LOGGER.info("[EXPORT] Fetched %s channels", len(channels))
     members = None
     status = "Roster omitted. Enable Server Members Intent and ENABLE_MEMBER_EXPORT=true."
     if include_members:
         try:
+            LOGGER.info("[EXPORT] Fetching member roster")
             members = [m async for m in guild.fetch_members(limit=None)]
             if (isinstance(guild.member_count, int) and guild.member_count != len(members)) or len(
                 {m.id for m in members}
             ) != len(members):
                 raise discord.ClientException("Incomplete or changing member list")
             status = f"Members including bots: {len(members)}."
+            LOGGER.info("[EXPORT] Fetched %s members", len(members))
         except (discord.HTTPException, discord.ClientException):
             members = None
             LOGGER.exception("Roster unavailable for guild %s", guild.id)
             status = "Roster omitted. Member fetch failed. Check Server Members Intent and retry."
+    LOGGER.info("[EXPORT] Building workbook")
     data = await asyncio.to_thread(workbook, guild, roles, channels, members, status)
+    LOGGER.info("[EXPORT] Workbook ready (%s bytes)", len(data))
     return data, status
